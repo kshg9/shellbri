@@ -15,7 +15,7 @@
     "@tailwindcss/vite": "4.3.5",
     "daisyui": "5.8.3",
     "tailwindcss": "4.3.5",
-    "typescript": "5.9.3",
+    "typescript": "7.1.2",
     "vite": "8.4.5",
     "vite-plugin-solid": "2.11.17"
   }
