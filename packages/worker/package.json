@@ -1,0 +1,31 @@
+{
+  "name": "@shellbri/worker",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Cloudflare Worker control plane and MCP endpoint for shellbri",
+  "scripts": {
+    "predev": "npm run build -w @shellbri/protocol && npm run build -w @shellbri/web",
+    "dev": "wrangler dev",
+    "predeploy": "npm run build -w @shellbri/protocol && npm run build -w @shellbri/web",
+    "deploy": "wrangler deploy",
+    "pretypecheck": "npm run build -w @shellbri/protocol",
+    "typecheck": "tsc -p tsconfig.json",
+    "pretest": "npm run build -w @shellbri/protocol && npm run build -w @shellbri/web",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@cloudflare/workers-oauth-provider": "1.5.0",
+    "@modelcontextprotocol/server": "2.6.0",
+    "@shellbri/protocol": "0.1.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.13.0",
+    "@cloudflare/workers-types": "5.20261217.1",
+    "@modelcontextprotocol/client": "2.6.0",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.176.0"
+  }
+}

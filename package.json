@@ -1,0 +1,24 @@
+{
+  "name": "shellbri-workspace",
+  "private": true,
+  "type": "module",
+  "description": "Self-hosted remote MCP for running tools on your own machines",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w @shellbri/worker",
+    "deploy": "npm run deploy -w @shellbri/worker",
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "check": "npm run typecheck && npm run test"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

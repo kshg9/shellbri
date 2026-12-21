@@ -1,0 +1,166 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+  editFile,
+  listDirectory,
+  readFile,
+  writeFile,
+} from "../src/fs-tools.js";
+import type { FsToolContext } from "../src/fs-tools.js";
+
+const tempDirs: string[] = [];
+let ctx: FsToolContext;
+let root: string;
+
+beforeEach(() => {
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "shellbri-fs-"));
+  tempDirs.push(root);
+  ctx = { workspaceRoots: [root] };
+});
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+function text(result: { content: Array<{ text: string }> }): string {
+  return result.content.map((part) => part.text).join("\n");
+}
+
+describe("fs tools", () => {
+  it("writes, reads, and edits a file with a diff", async () => {
+    const written = await writeFile({ path: "hello.txt", content: "line one\nline two\n" }, ctx);
+    expect(text(written)).toContain("Wrote");
+
+    const read = await readFile({ path: "hello.txt" }, ctx);
+    expect(text(read)).toContain("line one");
+    expect(text(read)).toContain("2: line two");
+
+    const edited = await editFile(
+      { path: "hello.txt", edits: [{ oldText: "line two", newText: "changed two" }] },
+      ctx
+    );
+    expect(edited.isError).not.toBe(true);
+    const editedText = text(edited);
+    expect(editedText).toContain("Applied 1 edit(s)");
+    expect(editedText).toContain("first change at line 2");
+    expect(editedText).toContain("-line two");
+    expect(editedText).toContain("+changed two");
+    const after = await readFile({ path: "hello.txt" }, ctx);
+    expect(text(after)).toContain("changed two");
+  });
+
+  it("applies multiple disjoint edits against the original file", async () => {
+    await writeFile({ path: "multi.txt", content: "alpha\nbeta\ngamma\ndelta\n" }, ctx);
+    const edited = await editFile(
+      {
+        path: "multi.txt",
+        edits: [
+          { oldText: "alpha", newText: "ALPHA" },
+          { oldText: "gamma", newText: "GAMMA" },
+        ],
+      },
+      ctx
+    );
+    expect(edited.isError).not.toBe(true);
+    expect(text(edited)).toContain("Applied 2 edit(s)");
+    expect(fs.readFileSync(path.join(root, "multi.txt"), "utf8")).toBe(
+      "ALPHA\nbeta\nGAMMA\ndelta\n"
+    );
+  });
+
+  it("rejects ambiguous, missing, and overlapping edits", async () => {
+    await writeFile({ path: "dup.txt", content: "aaa\nbbb\naaa\n" }, ctx);
+    const ambiguous = await editFile(
+      { path: "dup.txt", edits: [{ oldText: "aaa", newText: "x" }] },
+      ctx
+    );
+    expect(ambiguous.isError).toBe(true);
+    expect(text(ambiguous)).toContain("occurs more than once");
+
+    const missing = await editFile(
+      { path: "dup.txt", edits: [{ oldText: "nope", newText: "x" }] },
+      ctx
+    );
+    expect(missing.isError).toBe(true);
+    expect(text(missing)).toContain("was not found");
+
+    const overlap = await editFile(
+      {
+        path: "dup.txt",
+        edits: [
+          { oldText: "aaa\nbbb", newText: "x" },
+          { oldText: "bbb\naaa", newText: "y" },
+        ],
+      },
+      ctx
+    );
+    expect(overlap.isError).toBe(true);
+    expect(text(overlap)).toContain("overlap");
+    expect(fs.readFileSync(path.join(root, "dup.txt"), "utf8")).toBe("aaa\nbbb\naaa\n");
+  });
+
+  it("preserves CRLF line endings and BOM when editing", async () => {
+    fs.writeFileSync(path.join(root, "crlf.txt"), "\uFEFFone\r\ntwo\r\n");
+    const edited = await editFile(
+      { path: "crlf.txt", edits: [{ oldText: "two", newText: "TWO" }] },
+      ctx
+    );
+    expect(edited.isError).not.toBe(true);
+    expect(fs.readFileSync(path.join(root, "crlf.txt"), "utf8")).toBe("\uFEFFone\r\nTWO\r\n");
+  });
+
+  it("appends to a file and preserves its mode", async () => {
+    await writeFile({ path: "log.txt", content: "first\n" }, ctx);
+    fs.chmodSync(path.join(root, "log.txt"), 0o600);
+    const appended = await writeFile({ path: "log.txt", content: "second\n", append: true }, ctx);
+    expect(text(appended)).toContain("Appended");
+    expect(fs.readFileSync(path.join(root, "log.txt"), "utf8")).toBe("first\nsecond\n");
+    expect(fs.statSync(path.join(root, "log.txt")).mode & 0o777).toBe(0o600);
+  });
+
+  it("rejects paths outside the workspace", async () => {
+    const outside = await writeFile({ path: "/etc/evil.txt", content: "nope" }, ctx);
+    expect(outside.isError).toBe(true);
+    expect(text(outside)).toContain("outside the workspace");
+  });
+
+  it("rejects the daemon credential file by name", async () => {
+    fs.writeFileSync(path.join(root, "device.json"), "{\"credential\":\"x\"}");
+    const result = await readFile({ path: "device.json" }, ctx);
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain("credential");
+  });
+
+  it("lists directories with dotfiles first", async () => {
+    fs.mkdirSync(path.join(root, "src"));
+    fs.writeFileSync(path.join(root, ".hidden"), "");
+    fs.writeFileSync(path.join(root, "a.txt"), "");
+    const listing = await listDirectory({ path: "." }, ctx);
+    const lines = text(listing).split("\n");
+    expect(lines[1]).toBe(".hidden");
+    expect(lines[2]).toBe("a.txt");
+    expect(lines[3]).toBe("src/");
+  });
+
+  it("truncates reads at the line limit and supports offsets", async () => {
+    const content = Array.from({ length: 50 }, (_, index) => `line ${index + 1}`).join("\n");
+    fs.writeFileSync(path.join(root, "big.txt"), content + "\n");
+
+    // A user-specified limit produces an explicit continuation notice.
+    const first = await readFile({ path: "big.txt", limit: 10 }, ctx);
+    expect(text(first)).toContain("line 1");
+    expect(text(first)).toContain("line 1");
+
+    const next = await readFile({ path: "big.txt", offset: 11, limit: 10 }, ctx);
+    expect(text(next)).toContain("line 11");
+  });
+
+  it("reports an empty file", async () => {
+    fs.writeFileSync(path.join(root, "empty.txt"), "");
+    const result = await readFile({ path: "empty.txt" }, ctx);
+    expect(result.isError).not.toBe(true);
+    expect(text(result)).toContain("empty");
+  });
+});

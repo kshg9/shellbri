@@ -1,0 +1,347 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { z } from "zod";
+import {
+  readProcessSchema,
+  sendInputSchema,
+  startProcessSchema,
+  stopProcessSchema,
+  textToolResult,
+  type DeviceToolResult,
+} from "@shellbri/protocol";
+import { errorResult } from "./truncate.js";
+import { resolveCwd } from "./workspace.js";
+import { checkCommand } from "./policy.js";
+import type { FsToolContext } from "./fs-tools.js";
+
+const MAX_SESSIONS = 16;
+const MAX_OUTPUT_CHARS = 2 * 1024 * 1024;
+const MAX_READ_CHARS = 64 * 1024;
+const SESSION_TTL_MS = 10 * 60 * 1000;
+const KILL_GRACE_MS = 2_000;
+
+export interface ProcessSession {
+  id: string;
+  command: string;
+  cwd: string;
+  child: ChildProcess;
+  output: string;
+  truncated: boolean;
+  spoolPath: string;
+  exitCode: number | null;
+  signal: NodeJS.Signals | null;
+  running: boolean;
+  startedAt: number;
+  exitedAt: number | null;
+  timedOut: boolean;
+  waiters: Array<() => void>;
+  exitWaiters: Array<() => void>;
+  spool: fs.WriteStream;
+}
+
+const sessions = new Map<string, ProcessSession>();
+
+function spoolDir(): string {
+  const dir = path.join(os.tmpdir(), "shellbri-sessions");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
+function pruneSessions(now = Date.now()): void {
+  for (const [id, session] of sessions) {
+    if (!session.running && session.exitedAt !== null && now - session.exitedAt > SESSION_TTL_MS) {
+      sessions.delete(id);
+    }
+  }
+}
+
+function notifyOutput(session: ProcessSession): void {
+  const waiters = session.waiters.splice(0);
+  for (const waiter of waiters) waiter();
+}
+
+function notifyExit(session: ProcessSession): void {
+  notifyOutput(session);
+  const waiters = session.exitWaiters.splice(0);
+  for (const waiter of waiters) waiter();
+}
+
+function appendOutput(session: ProcessSession, chunk: Buffer | string): void {
+  const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+  if (session.output.length < MAX_OUTPUT_CHARS) {
+    const remaining = MAX_OUTPUT_CHARS - session.output.length;
+    session.output += text.slice(0, remaining);
+    if (text.length > remaining) session.truncated = true;
+  } else {
+    session.truncated = true;
+  }
+  try {
+    session.spool.write(text);
+  } catch {
+    // The spool file is best effort; the in-memory buffer still has the tail.
+  }
+  notifyOutput(session);
+}
+
+/** Sends a signal to the process group (POSIX) or the child directly. */
+export function killProcessSession(session: ProcessSession, signal: NodeJS.Signals): void {
+  const child = session.child;
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    if (process.platform !== "win32" && child.pid !== undefined) {
+      process.kill(-child.pid, signal);
+      return;
+    }
+  } catch {
+    // Fall through to the direct kill.
+  }
+  try {
+    child.kill(signal);
+  } catch {
+    // The child may have already exited.
+  }
+}
+
+function shellFor(command: string): { shell: string; args: string[] } {
+  if (process.platform === "win32") {
+    return { shell: process.env.ComSpec ?? "cmd.exe", args: ["/d", "/s", "/c", command] };
+  }
+  return { shell: "/bin/sh", args: ["-c", command] };
+}
+
+/** Starts a shell command in a new session and returns immediately. */
+export function startProcessSession(command: string, cwd: string): ProcessSession {
+  pruneSessions();
+  if (sessions.size >= MAX_SESSIONS) {
+    let oldest: ProcessSession | undefined;
+    for (const session of sessions.values()) {
+      if (!session.running && (oldest === undefined || (session.exitedAt ?? 0) < (oldest.exitedAt ?? 0))) {
+        oldest = session;
+      }
+    }
+    if (oldest) sessions.delete(oldest.id);
+  }
+
+  const id = crypto.randomUUID();
+  const spoolPath = path.join(spoolDir(), `${id}.log`);
+  const spool = fs.createWriteStream(spoolPath, { mode: 0o600 });
+  const { shell, args } = shellFor(command);
+  const child = spawn(shell, args, {
+    cwd,
+    env: process.env,
+    stdio: ["pipe", "pipe", "pipe"],
+    detached: process.platform !== "win32",
+    windowsHide: true,
+  });
+
+  const session: ProcessSession = {
+    id,
+    command,
+    cwd,
+    child,
+    output: "",
+    truncated: false,
+    spoolPath,
+    exitCode: null,
+    signal: null,
+    running: true,
+    startedAt: Date.now(),
+    exitedAt: null,
+    timedOut: false,
+    waiters: [],
+    exitWaiters: [],
+    spool,
+  };
+  sessions.set(id, session);
+
+  child.stdout?.on("data", (chunk: Buffer | string) => appendOutput(session, chunk));
+  child.stderr?.on("data", (chunk: Buffer | string) => appendOutput(session, chunk));
+  child.once("error", (error) => {
+    appendOutput(session, `\n[spawn error: ${error.message}]\n`);
+    if (session.running) {
+      session.running = false;
+      session.exitCode = -1;
+      session.exitedAt = Date.now();
+      spool.end();
+      notifyExit(session);
+    }
+  });
+  child.once("close", (code, signal) => {
+    if (!session.running) return;
+    session.running = false;
+    session.exitCode = code;
+    session.signal = signal;
+    session.exitedAt = Date.now();
+    spool.end();
+    notifyExit(session);
+  });
+
+  return session;
+}
+
+export function getProcessSession(id: string): ProcessSession | undefined {
+  return sessions.get(id);
+}
+
+export function removeProcessSession(id: string): void {
+  sessions.delete(id);
+}
+
+/** Waits until the session exits or the timeout elapses. */
+export function waitForSessionExit(session: ProcessSession, timeoutMs: number): Promise<void> {
+  if (!session.running || timeoutMs <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      const index = session.exitWaiters.indexOf(finish);
+      if (index >= 0) session.exitWaiters.splice(index, 1);
+      resolve();
+    };
+    const timer = setTimeout(finish, timeoutMs);
+    timer.unref?.();
+    session.exitWaiters.push(finish);
+  });
+}
+
+function waitForOutput(session: ProcessSession, cursor: number, waitMs: number): Promise<void> {
+  if (!session.running || session.output.length > cursor || waitMs <= 0) return Promise.resolve();
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      const index = session.waiters.indexOf(finish);
+      if (index >= 0) session.waiters.splice(index, 1);
+      resolve();
+    };
+    const timer = setTimeout(finish, waitMs);
+    timer.unref?.();
+    session.waiters.push(finish);
+  });
+}
+
+function statusLine(session: ProcessSession): string {
+  if (session.running) return "running";
+  const exit = session.exitCode !== null ? `exit code ${session.exitCode}` : "no exit code";
+  const signal = session.signal !== null ? `, signal ${session.signal}` : "";
+  const timedOut = session.timedOut ? ", timed out" : "";
+  return `exited (${exit}${signal}${timedOut})`;
+}
+
+/** Starts a persistent process session. */
+export async function startProcess(
+  args: z.infer<typeof startProcessSchema>,
+  ctx: FsToolContext
+): Promise<DeviceToolResult> {
+  const blocked = checkCommand(ctx.blockedCommands ?? [], args.command);
+  if (blocked !== null) {
+    return errorResult(
+      `Blocked by local policy: ${blocked}.`,
+      "Adjust SHELLBRI_BLOCKED_COMMANDS if this is intentional."
+    );
+  }
+  const cwdResult = resolveCwd(ctx.workspaceRoots, args.cwd);
+  if (!cwdResult.ok) return errorResult(cwdResult.message);
+
+  const session = startProcessSession(args.command, cwdResult.cwd);
+  return textToolResult(
+    `Started process session ${session.id} (pid ${session.child.pid ?? "?"}).\n` +
+      `Use read_process with sessionId=${session.id} to read output, send_input to write stdin, ` +
+      `stop_process to stop it.\nFull output log: ${session.spoolPath}`
+  );
+}
+
+/** Reads output from a process session starting at an opaque cursor. */
+export async function readProcess(
+  args: z.infer<typeof readProcessSchema>
+): Promise<DeviceToolResult> {
+  const session = getProcessSession(args.sessionId);
+  if (!session) {
+    return errorResult(
+      `Unknown or expired process session: ${args.sessionId}`,
+      "Start a new process with start_process or exec."
+    );
+  }
+  const cursor = Math.max(0, Math.min(args.cursor ?? 0, session.output.length));
+  await waitForOutput(session, cursor, args.waitMs ?? 0);
+
+  const end = Math.min(session.output.length, cursor + MAX_READ_CHARS);
+  const chunk = session.output.slice(cursor, end);
+  const hasMore = end < session.output.length;
+  const notes: string[] = [];
+  if (hasMore) notes.push(`[more output available; call read_process with cursor=${end}]`);
+  if (session.truncated) notes.push(`[output buffer truncated; full log: ${session.spoolPath}]`);
+  if (chunk.length === 0 && session.running) notes.push("[no new output yet]");
+
+  const body = chunk.length > 0 ? chunk : "";
+  return textToolResult(
+    `[session ${session.id} ${statusLine(session)} cursor=${end}]\n${body}` +
+      (notes.length > 0 ? `\n\n${notes.join("\n")}` : "")
+  );
+}
+
+/** Writes text to a running process session's stdin. */
+export function sendInput(args: z.infer<typeof sendInputSchema>): DeviceToolResult {
+  const session = getProcessSession(args.sessionId);
+  if (!session) {
+    return errorResult(`Unknown or expired process session: ${args.sessionId}`);
+  }
+  if (!session.running) {
+    return errorResult(`Process session ${session.id} has already exited (${statusLine(session)}).`);
+  }
+  if (!session.child.stdin) {
+    return errorResult(`Process session ${session.id} has no stdin.`);
+  }
+  let input = args.input;
+  if ((args.newline ?? true) && !input.endsWith("\n")) input += "\n";
+  try {
+    session.child.stdin.write(input);
+  } catch (error) {
+    return errorResult(`Could not write to session ${session.id}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  return textToolResult(`Sent ${input.length} characters to session ${session.id}.`);
+}
+
+/** Stops a process session with a signal, escalating to SIGKILL after a grace period. */
+export async function stopProcess(
+  args: z.infer<typeof stopProcessSchema>
+): Promise<DeviceToolResult> {
+  const session = getProcessSession(args.sessionId);
+  if (!session) {
+    return errorResult(`Unknown or expired process session: ${args.sessionId}`);
+  }
+  if (!session.running) {
+    return textToolResult(`Session ${session.id} already exited (${statusLine(session)}).`);
+  }
+  killProcessSession(session, args.signal ?? "SIGTERM");
+  await waitForSessionExit(session, KILL_GRACE_MS);
+  if (session.running) {
+    killProcessSession(session, "SIGKILL");
+    await waitForSessionExit(session, 1_000);
+  }
+  return textToolResult(`Session ${session.id} ${statusLine(session)}.`);
+}
+
+/** Lists active and recently exited process sessions. */
+export function listSessions(): DeviceToolResult {
+  pruneSessions();
+  if (sessions.size === 0) return textToolResult("No process sessions.");
+  const lines = Array.from(sessions.values()).map(
+    (session) =>
+      `${session.id} [${statusLine(session)}] ${session.command} (cwd ${session.cwd}) log ${session.spoolPath}`
+  );
+  return textToolResult(lines.join("\n"));
+}
+
+/** Kills every running session, used when the daemon stops. */
+export function killAllProcessSessions(): void {
+  for (const session of sessions.values()) {
+    if (session.running) killProcessSession(session, "SIGKILL");
+  }
+}

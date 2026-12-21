@@ -1,0 +1,11 @@
+# Copy to .dev.vars for local development. Never commit real secrets.
+#
+# Local callback URLs to register in the provider apps:
+#   GitHub: http://localhost:8787/auth/github/callback
+#   Google: http://localhost:8787/auth/google/callback
+#
+# Leave a provider's two values blank to hide its button.
+GITHUB_CLIENT_ID=
+GITHUB_CLIENT_SECRET=
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
