@@ -1,0 +1,57 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "shellbri",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  // Required by workers-oauth-provider when fetching Client ID Metadata Documents.
+  "compatibility_flags": ["global_fetch_strictly_public"],
+  "observability": {
+    "enabled": true
+  },
+  "vars": {
+    // The exact URL MCP clients connect to. Every issued token is bound to it.
+    // Change this to your deployed URL before deploying.
+    "MCP_RESOURCE": "http://localhost:8787/mcp"
+  },
+  "kv_namespaces": [
+    {
+      "binding": "OAUTH_KV",
+      // Local dev accepts any id. Replace with a real KV namespace id before deploying.
+      "id": "00000000000000000000000000000000"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "shellbri",
+      // Local dev accepts any id. Replace with a real D1 database id before deploying.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // One Durable Object per paired device. It owns the live device WebSocket
+  // and forwards tool calls to it.
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "DEVICE_SESSION",
+        "class_name": "DeviceSession"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["DeviceSession"]
+    }
+  ],
+  // The SolidJS console is built into packages/web/dist and served by the
+  // Worker through this binding. The Worker runs first so /mcp, /api, OAuth
+  // callbacks, and device routes are handled before static assets.
+  "assets": {
+    "directory": "../web/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  }
+}

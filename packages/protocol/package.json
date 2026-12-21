@@ -1,0 +1,46 @@
+{
+  "name": "@shellbri/protocol",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Shared schemas, wire types, and tool definitions for shellbri",
+  "license": "MIT",
+  "keywords": [
+    "shellbri",
+    "mcp",
+    "model-context-protocol",
+    "remote-mcp",
+    "zod"
+  ],
+  "homepage": "https://github.com/kshg9/shellbri#readme",
+  "bugs": {
+    "url": "https://github.com/kshg9/shellbri/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kshg9/shellbri.git",
+    "directory": "packages/protocol"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": ["dist", "LICENSE"],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "prepublishOnly": "npm run build",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  }
+}

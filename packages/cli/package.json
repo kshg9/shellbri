@@ -1,0 +1,57 @@
+{
+  "name": "shellbri",
+  "version": "0.1.0",
+  "description": "Connect local machines to your shellbri remote MCP server",
+  "license": "MIT",
+  "keywords": [
+    "shellbri",
+    "mcp",
+    "model-context-protocol",
+    "remote-mcp",
+    "cli",
+    "daemon"
+  ],
+  "homepage": "https://github.com/kshg9/shellbri#readme",
+  "bugs": {
+    "url": "https://github.com/kshg9/shellbri/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kshg9/shellbri.git",
+    "directory": "packages/cli"
+  },
+  "type": "module",
+  "bin": {
+    "shellbri": "./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "prepublishOnly": "npm run build",
+    "prebuild": "npm run build -w @shellbri/protocol",
+    "build": "tsc -p tsconfig.json",
+    "pretypecheck": "npm run build -w @shellbri/protocol",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
+    "pretest": "npm run build -w @shellbri/protocol",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@shellbri/protocol": "0.1.0",
+    "diff": "8.0.4",
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/ws": "8.5.10",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12"
+  }
+}
