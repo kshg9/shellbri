@@ -27,4 +27,4 @@ credential.
 The daemon runs shell commands and file tools with your user's permissions.
 Workspace roots and a small local policy limit file access and catastrophic
 commands, but this is defense-in-depth, not an OS sandbox. See the repository's
-`DEPLOYMENT.md` and `README.md` for details.
+`notes/USAGE.md` and `notes/DEPLOYMENT.md` for details.

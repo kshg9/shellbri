@@ -51,12 +51,3 @@ jobs:
         run: |
           npm pack --dry-run -w @shellbri/protocol
           npm pack --dry-run -w @shellbri/cli
-
-      - name: Snyk dependency scan
-        uses: snyk/actions/node@v1
-        continue-on-error: true
-        env:
-          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
-        with:
-          command: monitor
-          args: --all-projects --severity-threshold=high

@@ -1,0 +1,155 @@
+# Using shellbri
+
+Self-hosted remote MCP service on Cloudflare. One MCP URL, automatic OAuth,
+GitHub/Google sign-in, and a local CLI/daemon that runs tools on paired machines.
+
+Current state: MCP `ping`, `list_devices`, `exec`, process sessions
+(`start_process`, `read_process`, `send_input`, `stop_process`,
+`list_sessions`), filesystem tools (`read`, `write`, `edit`, `ls`),
+session-based search (`find`, `grep`, `get_more_results`, `stop_search`), and
+`get_config`; OAuth discovery, consent page, GitHub/Google sign-in, a SolidJS +
+DaisyUI web console, device pairing, and a `shellbri` CLI that pairs a machine
+and keeps it connected over a WebSocket.
+
+The deployed instance is at `https://shellbri.j22.workers.dev` (MCP endpoint
+`https://shellbri.j22.workers.dev/mcp`). See `notes/DEPLOYMENT.md` for the full
+guide to local testing, GitHub CI, Cloudflare deployment, and npm publishing
+with trusted publishing.
+
+## Local development
+
+```sh
+npm install
+npm run typecheck
+npm test
+npm run build
+```
+
+Apply the D1 schema locally, then start the Worker:
+
+```sh
+cd packages/worker
+npx wrangler d1 migrations apply shellbri --local
+npx wrangler dev --var MCP_RESOURCE:http://localhost:8787/mcp
+```
+
+Open `http://localhost:8787`. Use `localhost`, not `127.0.0.1`, and keep the
+`--var` override: `wrangler.jsonc` points `MCP_RESOURCE` at the production
+origin, and the Worker rejects requests whose origin does not match it.
+
+The web console lives in `packages/web` (SolidJS + Vite + Tailwind + DaisyUI).
+`npm run dev` and `npm run build` build it automatically; the Worker serves the
+built `packages/web/dist` through its `ASSETS` binding. The console talks to the
+Worker's JSON API under `/api/*` (`/api/session`, `/api/devices`,
+`/api/device`, `/api/authorize`).
+
+## Console and device pairing
+
+Open `http://localhost:8787` (or the deployed origin) and sign in with GitHub.
+The console shows the MCP URL to add to a client and the devices paired with
+your account, with live online/offline status.
+
+To pair a machine locally, build the CLI and run:
+
+```sh
+npm run build
+node packages/cli/dist/index.js connect --url http://localhost:8787 --name "my laptop"
+```
+
+The CLI prints an 8-character code and a verification URL. Open the URL while
+signed in to the console, confirm the code matches, and click **Verify device**.
+The CLI then saves credentials to the platform config directory (mode `0600`):
+Linux `~/.config/shellbri/device.json` (or `$XDG_CONFIG_HOME/shellbri`), macOS
+`~/Library/Application Support/shellbri/device.json`, Windows
+`%APPDATA%\shellbri\device.json`.
+
+After pairing, `connect` keeps the daemon running in the foreground, so the
+device stays online and can run commands. It reconnects automatically with
+backoff; pressing Ctrl+C only takes the device offline.
+
+Other CLI commands:
+
+```sh
+node packages/cli/dist/index.js daemon            # reconnect with saved credentials
+node packages/cli/dist/index.js status
+node packages/cli/dist/index.js logout            # revoke the device and remove credentials
+node packages/cli/dist/index.js connect --force   # pair a new device
+```
+
+`logout` revokes the device on the server and removes the local credential.
+`status` never prints the credential. The published equivalents are
+`npx @shellbri/cli connect`, `npx @shellbri/cli daemon`,
+`npx @shellbri/cli status`, and `npx @shellbri/cli logout`.
+
+## Using tools through an MCP client
+
+Add `http://localhost:8787/mcp` (or `https://shellbri.j22.workers.dev/mcp`) as
+an MCP connector in a client that supports OAuth discovery, sign in, and you
+can call the device tools:
+
+- `exec` — run a shell command on one of your paired devices. If it is still
+  running after `yieldTimeMs` (default 10s), it returns a `sessionId` instead of
+  blocking; full output is spooled to a file on the device.
+- `start_process` / `read_process` / `send_input` / `stop_process` /
+  `list_sessions` — persistent process sessions for REPLs and long-running jobs.
+  `read_process` uses an opaque cursor so output is neither lost nor duplicated.
+- `read` / `write` / `edit` / `ls` — work with files inside a device's
+  workspace. `read` pages by 1-based line `offset` and returns a continuation
+  notice when more lines remain. `write` supports `append` and atomic replace.
+  `edit` takes an `edits[]` batch of exact, unique, non-overlapping replacements
+  and returns a unified diff plus the first changed line.
+- `get_config` — non-secret daemon policy: workspace roots, blocked paths,
+  blocked command patterns, and a reminder that `exec` is not sandboxed.
+- `find` / `grep` — search with `fd`/`ripgrep` (respects `.gitignore`). They
+  return a bounded first page plus a `sessionId`; use `get_more_results` to
+  page and `stop_search` to cancel. Both binaries must be installed on the
+  paired machine.
+
+Local policy is defense-in-depth, not an OS sandbox: file tools stay inside the
+workspace roots and refuse the daemon config dir and common credential dirs
+(`~/.ssh`, `~/.aws`, etc.); `exec`/`start_process` refuse a small default list
+of catastrophic commands (extend with `SHELLBRI_BLOCKED_COMMANDS`, one regex per
+line).
+
+Exactly one online device is used automatically, or pass `device` with a name or
+id when several are online. `exec` runs with the daemon user's permissions (not
+sandboxed). File paths are relative to the workspace root you chose at connect
+time and cannot escape it. Output is bounded with truncation notes, and `write`/
+`edit` replace files atomically.
+
+## Sign-in providers
+
+Copy `packages/worker/.dev.vars.example` to `packages/worker/.dev.vars` and fill
+in the credentials you create below. Leave a provider's two values blank to hide
+its button. Never commit `.dev.vars`.
+
+### GitHub OAuth app
+
+1. Open <https://github.com/settings/developers> -> **New OAuth App**.
+2. Homepage URL: `http://localhost:8787`
+3. Authorization callback URL: `http://localhost:8787/auth/github/callback`
+4. Register the app, then put its Client ID and a generated client secret in
+   `.dev.vars` as `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET`.
+5. For a deployed Worker, add a second callback URL using your deployed origin
+   (or create a separate production OAuth app) and run:
+
+   ```sh
+   cd packages/worker
+   npx wrangler secret put GITHUB_CLIENT_ID
+   npx wrangler secret put GITHUB_CLIENT_SECRET
+   ```
+
+### Google OAuth client
+
+1. Open <https://console.cloud.google.com/apis/credentials> -> **Create
+   credentials** -> **OAuth client ID** -> **Web application**.
+2. Authorized JavaScript origin: `http://localhost:8787`
+3. Authorized redirect URI: `http://localhost:8787/auth/google/callback`
+4. Put the Client ID and Client secret in `.dev.vars` as `GOOGLE_CLIENT_ID` and
+   `GOOGLE_CLIENT_SECRET`.
+5. For a deployed Worker, add your deployed callback URI to the same client and
+   set the secrets with `npx wrangler secret put`.
+
+If Google shows a "Google hasn't verified this app" screen while testing, use
+**Advanced** -> continue; add test users in the OAuth consent screen settings
+while the app is in testing mode.
