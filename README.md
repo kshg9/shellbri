@@ -28,4 +28,5 @@ npm run build
 
 - [notes/USAGE.md](./notes/USAGE.md) — local dev, pairing, tools, sign-in providers
 - [notes/DEPLOYMENT.md](./notes/DEPLOYMENT.md) — Cloudflare deploy, CI, npm publishing
+- [notes/TODO.md](./notes/TODO.md) — next tasks
 - [AGENTS.md](./AGENTS.md) — architecture and contributor/agent guide

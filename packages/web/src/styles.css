@@ -1,4 +1,86 @@
 @import "tailwindcss";
+
 @plugin "daisyui" {
-  themes: light --default, dark --prefersdark;
+  themes: false;
+}
+
+@plugin "daisyui/theme" {
+  name: "shellbri";
+  default: true;
+  prefersdark: true;
+  color-scheme: dark;
+
+  --color-base-100: #131315;
+  --color-base-200: #1b1b1d;
+  --color-base-300: #2e2d32;
+  --color-base-content: #e5e1e4;
+  --color-primary: #e4e1e6;
+  --color-primary-content: #1b1b1e;
+  --color-secondary: #c9c6c7;
+  --color-secondary-content: #313031;
+  --color-accent: #f5a524;
+  --color-accent-content: #1b1b1e;
+  --color-neutral: #201f21;
+  --color-neutral-content: #e5e1e4;
+  --color-info: #6ee7b7;
+  --color-info-content: #052e1e;
+  --color-success: #34d399;
+  --color-success-content: #052e1e;
+  --color-warning: #fbbf24;
+  --color-warning-content: #2b1d00;
+  --color-error: #ffb4ab;
+  --color-error-content: #690005;
+  --radius-selector: 9999px;
+  --radius-field: 4px;
+  --radius-box: 6px;
+  --size-selector: 0.25rem;
+  --size-field: 0.25rem;
+  --border: 1px;
+  --depth: 0;
+  --noise: 0;
+}
+
+@theme {
+  --font-display: "Red Hat Display", ui-sans-serif, system-ui, sans-serif;
+  --font-body: "Commissioner", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Red Hat Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-surface: #131315;
+  --color-surface-dim: #0e0e10;
+  --color-surface-lowest: #0e0e10;
+  --color-surface-low: #1b1b1d;
+  --color-surface-container: #201f21;
+  --color-surface-high: #2a2a2c;
+  --color-surface-highest: #353437;
+  --color-on-surface: #e5e1e4;
+  --color-on-surface-variant: #c8c5cb;
+  --color-outline: #919095;
+  --color-outline-variant: #2e2d32;
+  --color-primary: #e4e1e6;
+  --color-on-primary: #1b1b1e;
+  --color-error: #ffb4ab;
+  --color-error-container: #2e1517;
+  --color-on-error-container: #ffdad6;
+  --color-success: #34d399;
+  --color-success-container: #0b291e;
+  --color-on-success-container: #6ee7b7;
+  --color-warning: #fbbf24;
+  --color-warning-container: #241d0e;
+  --color-on-warning-container: #fde68a;
+  --color-accent: #f5a524;
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+
+  body {
+    @apply bg-surface font-body text-on-surface antialiased;
+  }
+
+  ::selection {
+    background: #f5a524;
+    color: #1b1b1e;
+  }
 }

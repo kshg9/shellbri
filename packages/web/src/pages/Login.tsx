@@ -1,5 +1,10 @@
 import { createEffect, For, Show } from "solid-js";
 import { providerLabel, type SessionInfo } from "../api";
+import Alert from "../components/Alert";
+import { ButtonLink } from "../components/Button";
+import { Card } from "../components/Card";
+import Icon from "../components/Icon";
+import Logo from "../components/Logo";
 
 export default function Login(props: { session: SessionInfo | null }) {
   const params = new URLSearchParams(window.location.search);
@@ -12,44 +17,51 @@ export default function Login(props: { session: SessionInfo | null }) {
   });
 
   return (
-    <div class="mx-auto max-w-md">
-      <div class="card bg-base-100 shadow">
-        <div class="card-body">
-          <h1 class="card-title text-2xl">Sign in to shellbri</h1>
-          <p class="text-sm text-base-content/70">
-            Use your account to manage paired devices and connect MCP clients.
-          </p>
+    <div class="mx-auto flex w-full max-w-md flex-1 flex-col justify-center">
+      <Card class="gap-6 p-8">
+        <header class="flex flex-col gap-4">
+          <Logo class="h-10 w-10 rounded-[6px]" />
+          <div class="flex flex-col gap-1">
+            <h1 class="font-display text-[32px] font-medium leading-10 tracking-[-0.4px] text-on-surface">
+              Sign in to shellbri
+            </h1>
+            <p class="text-pretty text-[15px] leading-6 text-on-surface-variant">
+              Use your account to manage paired devices and connect MCP clients.
+            </p>
+          </div>
+        </header>
 
-          <Show when={error}>
-            <div class="alert alert-error text-sm">
-              {error === "access_denied" ? "Sign-in was cancelled." : "Sign-in failed. Try again."}
-            </div>
-          </Show>
+        <Show when={error}>
+          <Alert tone="error">
+            {error === "access_denied" ? "Sign-in was cancelled." : "Sign-in failed. Try again."}
+          </Alert>
+        </Show>
 
-          <Show
-            when={providers().length > 0}
-            fallback={
-              <div class="alert alert-warning text-sm">
-                No sign-in provider is configured yet. Add GitHub or Google OAuth credentials to
-                <code class="mx-1">.dev.vars</code>.
-              </div>
-            }
-          >
-            <div class="flex flex-col gap-2 pt-2">
-              <For each={providers()}>
-                {(provider) => (
-                  <a
-                    class="btn btn-primary"
-                    href={`/login/${provider}?next=${encodeURIComponent(next)}`}
-                  >
-                    Sign in with {providerLabel(provider)}
-                  </a>
-                )}
-              </For>
-            </div>
-          </Show>
-        </div>
-      </div>
+        <Show
+          when={providers().length > 0}
+          fallback={
+            <Alert tone="warning">
+              No sign-in provider is configured yet. Add GitHub or Google OAuth credentials to{" "}
+              <code class="font-mono">.dev.vars</code>.
+            </Alert>
+          }
+        >
+          <div class="flex flex-col gap-2">
+            <For each={providers()}>
+              {(provider) => (
+                <ButtonLink
+                  href={`/login/${provider}?next=${encodeURIComponent(next)}`}
+                  variant="primary"
+                  class="w-full"
+                >
+                  <Icon name={provider === "github" ? "github" : "google"} class="h-4 w-4" />
+                  Sign in with {providerLabel(provider)}
+                </ButtonLink>
+              )}
+            </For>
+          </div>
+        </Show>
+      </Card>
     </div>
   );
 }

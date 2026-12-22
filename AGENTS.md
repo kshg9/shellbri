@@ -129,12 +129,16 @@ packages/
   web/
     src/App.tsx             Path-based page switch (no router library).
     src/api.ts              fetch wrapper, ApiError, formatting helpers.
+    src/components/         AppShell, Logo, Icon, Button, Card, Alert,
+                            CodeField, StatusPill, PageHeader, Spinner.
     src/pages/              Landing, Login, Console, DeviceVerify, Consent.
-    src/styles.css          Tailwind + DaisyUI.
+    src/styles.css          Tailwind + DaisyUI custom "shellbri" dark theme.
+    public/favicon.svg      shellbri logo mark.
     vite.config.ts          Builds to packages/web/dist.
 .github/workflows/          ci.yml (check/build/pack), publish.yml (OIDC).
 notes/DEPLOYMENT.md         Step-by-step deploy/publish runbook.
 notes/USAGE.md              Detailed local-dev, pairing, tools, providers notes.
+notes/TODO.md               Open tasks for future slices.
 README.md                   Short overview and quick start.
 ```
 

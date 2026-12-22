@@ -1,5 +1,9 @@
-import { createSignal, Match, onMount, Show, Switch } from "solid-js";
+import { createSignal, Match, onMount, Switch } from "solid-js";
 import { ApiError, api, providerLabel } from "../api";
+import Alert from "../components/Alert";
+import { Button, ButtonLink } from "../components/Button";
+import { Card } from "../components/Card";
+import Spinner from "../components/Spinner";
 
 interface DeviceInfo {
   code: string;
@@ -62,102 +66,126 @@ export default function DeviceVerify() {
   };
 
   return (
-    <div class="mx-auto max-w-lg">
+    <div class="mx-auto flex w-full max-w-lg flex-col">
       <Switch>
         <Match when={state().status === "loading"}>
           <div class="flex justify-center py-20">
-            <span class="loading loading-spinner loading-lg" />
+            <Spinner class="h-8 w-8" />
           </div>
         </Match>
 
         <Match when={state().status === "error"}>
-          <div class="card bg-base-100 shadow">
-            <div class="card-body">
-              <h1 class="card-title text-xl">Invalid verification link</h1>
-              <div class="alert alert-error text-sm">
-                {(state() as { status: "error"; message: string }).message}
-              </div>
-              <p class="text-sm text-base-content/70">
-                Run <code class="font-mono">shellbri connect</code> again to get a fresh code.
-              </p>
-              <a class="btn btn-ghost btn-sm" href="/console">
+          <Card class="gap-4 p-8">
+            <header class="flex flex-col gap-1">
+              <span class="font-mono text-[13px] leading-5 font-medium uppercase tracking-[0.4px] text-outline">
+                Device pairing
+              </span>
+              <h1 class="font-display text-[32px] font-medium leading-10 tracking-[-0.4px] text-on-surface">
+                Invalid verification link
+              </h1>
+            </header>
+            <Alert tone="error">
+              {(state() as { status: "error"; message: string }).message}
+            </Alert>
+            <p class="text-[15px] leading-6 text-on-surface-variant">
+              Run <code class="font-mono text-on-surface">shellbri connect</code> again to get a
+              fresh code.
+            </p>
+            <div>
+              <ButtonLink href="/console" variant="ghost" size="sm">
                 Back to console
-              </a>
+              </ButtonLink>
             </div>
-          </div>
+          </Card>
         </Match>
 
         <Match when={state().status === "ready"}>
           {(() => {
             const info = () => (state() as { status: "ready"; info: DeviceInfo }).info;
             return (
-              <div class="card bg-base-100 shadow">
-                <div class="card-body">
-                  <h1 class="card-title text-xl">Verify device</h1>
-                  <p class="text-sm text-base-content/70">
-                    Signed in as <span class="font-medium">{info().user.login}</span> via{" "}
+              <Card class="gap-6 p-8">
+                <header class="flex flex-col gap-1">
+                  <span class="font-mono text-[13px] leading-5 font-medium uppercase tracking-[0.4px] text-outline">
+                    Device pairing
+                  </span>
+                  <h1 class="font-display text-[32px] font-medium leading-10 tracking-[-0.4px] text-on-surface">
+                    Verify device
+                  </h1>
+                  <p class="text-[15px] leading-6 text-on-surface-variant">
+                    Signed in as{" "}
+                    <span class="font-medium text-on-surface">{info().user.login}</span> via{" "}
                     {providerLabel(info().user.provider)}.
                   </p>
-                  <p class="text-sm">Confirm this code matches the one shown in your terminal:</p>
-                  <div class="rounded-box bg-base-200 py-4 text-center font-mono text-3xl font-bold tracking-widest">
-                    {info().code}
-                  </div>
-                  <p class="text-sm">
-                    <span class="font-medium">{info().deviceName}</span>{" "}
-                    <span class="text-base-content/60">({info().platform})</span>
-                  </p>
-                  <div class="alert alert-warning text-sm">
-                    Only approve if you just ran <code class="font-mono">shellbri connect</code> on
-                    that machine.
-                  </div>
-                  <div class="flex gap-2 pt-1">
-                    <button
-                      class="btn btn-primary flex-1"
-                      disabled={busy()}
-                      onClick={() => void decide("approve")}
-                    >
-                      {busy() ? "Verifying..." : "Verify device"}
-                    </button>
-                    <button
-                      class="btn btn-ghost"
-                      disabled={busy()}
-                      onClick={() => void decide("deny")}
-                    >
-                      Deny
-                    </button>
-                  </div>
+                </header>
+
+                <p class="text-[15px] leading-6 text-on-surface">
+                  Confirm this code matches the one shown in your terminal:
+                </p>
+                <div class="rounded-md border border-outline-variant bg-surface-lowest py-4 text-center font-mono text-4xl font-medium tracking-[0.2em] text-on-surface">
+                  {info().code}
                 </div>
-              </div>
+
+                <p class="text-[15px] leading-6 text-on-surface">
+                  <span class="font-medium">{info().deviceName}</span>{" "}
+                  <span class="font-mono text-[13px] leading-5 text-outline">({info().platform})</span>
+                </p>
+
+                <Alert tone="warning">
+                  Only approve if you just ran{" "}
+                  <code class="font-mono">shellbri connect</code> on that machine.
+                </Alert>
+
+                <div class="flex gap-2">
+                  <Button
+                    variant="primary"
+                    class="flex-1"
+                    disabled={busy()}
+                    onClick={() => void decide("approve")}
+                  >
+                    {busy() ? "Verifying..." : "Verify device"}
+                  </Button>
+                  <Button variant="ghost" disabled={busy()} onClick={() => void decide("deny")}>
+                    Deny
+                  </Button>
+                </div>
+              </Card>
             );
           })()}
         </Match>
 
         <Match when={state().status === "done"}>
           {(() => {
-            const done = () => state() as { status: "done"; decision: "approve" | "deny"; deviceName: string };
+            const done = () =>
+              state() as {
+                status: "done";
+                decision: "approve" | "deny";
+                deviceName: string;
+              };
             return (
-              <div class="card bg-base-100 shadow">
-                <div class="card-body">
-                  <Show
-                    when={done().decision === "approve"}
-                    fallback={<h1 class="card-title text-xl">Device denied</h1>}
-                  >
-                    <h1 class="card-title text-xl">Device verified</h1>
-                  </Show>
-                  <p class="text-sm">
-                    <span class="font-medium">{done().deviceName}</span>{" "}
-                    {done().decision === "approve"
-                      ? "is now paired with your account."
-                      : "was not paired."}
-                  </p>
-                  <p class="text-sm text-base-content/70">
-                    You can close this tab and return to your terminal.
-                  </p>
-                  <a class="btn btn-primary btn-sm" href="/console">
+              <Card class="gap-4 p-8">
+                <header class="flex flex-col gap-1">
+                  <span class="font-mono text-[13px] leading-5 font-medium uppercase tracking-[0.4px] text-outline">
+                    Device pairing
+                  </span>
+                  <h1 class="font-display text-[32px] font-medium leading-10 tracking-[-0.4px] text-on-surface">
+                    {done().decision === "approve" ? "Device verified" : "Device denied"}
+                  </h1>
+                </header>
+                <Alert tone={done().decision === "approve" ? "success" : "info"}>
+                  <span class="font-medium">{done().deviceName}</span>{" "}
+                  {done().decision === "approve"
+                    ? "is now paired with your account."
+                    : "was not paired."}
+                </Alert>
+                <p class="text-[15px] leading-6 text-on-surface-variant">
+                  You can close this tab and return to your terminal.
+                </p>
+                <div>
+                  <ButtonLink href="/console" variant="primary" size="sm">
                     Go to console
-                  </a>
+                  </ButtonLink>
                 </div>
-              </div>
+              </Card>
             );
           })()}
         </Match>
