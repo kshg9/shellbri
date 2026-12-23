@@ -30,6 +30,8 @@ export interface FsToolContext {
   blockedPaths?: string[];
   /** Regex patterns blocked for exec/start_process. */
   blockedCommands?: string[];
+  /** Called with the unified diff produced by write/edit for live inspection. */
+  onDiff?: (diff: string) => void;
 }
 
 function statExists(target: string): { exists: boolean; isDirectory: boolean } {
@@ -227,6 +229,23 @@ export async function writeFile(
     return errorResult(`Path is a directory: ${resolved.path}`);
   }
 
+  let previousContent: string | null = null;
+  if (ctx.onDiff) {
+    if (existing.exists) {
+      try {
+        const stat = fs.statSync(resolved.path);
+        previousContent =
+          stat.size <= 4 * 1024 * 1024
+            ? await fs.promises.readFile(resolved.path, "utf8")
+            : null;
+      } catch {
+        previousContent = null;
+      }
+    } else {
+      previousContent = "";
+    }
+  }
+
   try {
     await fs.promises.mkdir(path.dirname(resolved.path), { recursive: true });
   } catch (error) {
@@ -242,6 +261,19 @@ export async function writeFile(
     } catch (error) {
       return errorResult(`Could not append to file: ${errorMessage(error)}`);
     }
+    if (ctx.onDiff && previousContent !== null) {
+      ctx.onDiff(
+        createTwoFilesPatch(
+          resolved.path,
+          resolved.path,
+          previousContent,
+          previousContent + args.content,
+          "",
+          "",
+          { context: 3 }
+        )
+      );
+    }
     return textToolResult(`Appended ${bytes} bytes to ${resolved.path}.`);
   }
 
@@ -252,6 +284,20 @@ export async function writeFile(
   } catch (error) {
     await fs.promises.rm(temp, { force: true }).catch(() => {});
     return errorResult(`Could not write file: ${errorMessage(error)}`);
+  }
+
+  if (ctx.onDiff && previousContent !== null) {
+    ctx.onDiff(
+      createTwoFilesPatch(
+        resolved.path,
+        resolved.path,
+        previousContent,
+        args.content,
+        "",
+        "",
+        { context: 3 }
+      )
+    );
   }
 
   return textToolResult(`Wrote ${resolved.path} (${bytes} bytes).`);
@@ -346,6 +392,7 @@ export async function editFile(
   const diff = createTwoFilesPatch(resolved.path, resolved.path, normalized, updated, "", "", {
     context: 3,
   });
+  ctx.onDiff?.(diff);
   const truncated = truncateHead(diff, { maxBytes: DEFAULT_MAX_BYTES });
   const body = truncated.firstLineExceedsLimit
     ? diff.slice(0, DEFAULT_MAX_BYTES)

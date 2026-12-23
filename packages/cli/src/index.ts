@@ -18,8 +18,11 @@ import {
   writeConfig,
   type DeviceConfig,
 } from "./config.js";
+import { attachAuditLog } from "./audit.js";
 import { DeviceDaemon } from "./daemon.js";
 import { resolveWorkspaceRoots } from "./exec.js";
+import { DaemonEventBus } from "./events.js";
+import { AuditTui, attachPlainLog } from "./tui.js";
 
 type Flags = Map<string, string | true>;
 
@@ -74,8 +77,8 @@ function printHelp(): void {
   console.log(`shellbri — connect local machines to your shellbri MCP server
 
 Usage:
-  shellbri connect [--url <origin>] [--name <name>] [--workspace <dir>] [--force] [--no-open] [--no-daemon]
-  shellbri daemon  [--workspace <dir>]
+  shellbri connect [--url <origin>] [--name <name>] [--workspace <dir>] [--force] [--no-open] [--no-daemon] [--plain]
+  shellbri daemon  [--workspace <dir>] [--plain]
   shellbri logout [--url <origin>]
   shellbri status
   shellbri help
@@ -93,6 +96,7 @@ Options:
   --force              Pair a new device even when a pairing already exists
   --no-open            Do not open the browser during pairing
   --no-daemon          Pair only, then exit without keeping the device connected
+  --plain              Disable the inline audit TUI and print one-line tool logs instead
 
 Environment:
   SHELLBRI_URL   Default server origin (default: http://localhost:8787)
@@ -190,24 +194,56 @@ function pickWorkspaceRoots(flags: Flags, config: DeviceConfig): string[] {
 /** Keeps the daemon running until the user stops it or the credential dies. */
 async function runDaemon(config: DeviceConfig, flags: Flags): Promise<void> {
   const workspaceRoots = pickWorkspaceRoots(flags, config);
-  const daemon = new DeviceDaemon(config, { workspaceRoots, debug: flags.has("debug") });
+  const events = new DaemonEventBus();
+  const useTui = process.stdout.isTTY && process.stdin.isTTY && !flags.has("plain");
+  let tui: AuditTui | null = null;
+  const daemon = new DeviceDaemon(config, {
+    workspaceRoots,
+    debug: flags.has("debug"),
+    events,
+    ...(useTui ? { log: () => undefined, errorLog: () => undefined } : {}),
+  });
+  const detachAudit = attachAuditLog(events);
+  let detachPlain: (() => void) | null = null;
 
   let stoppedBySignal = false;
   const stop = (): void => {
     stoppedBySignal = true;
-    console.log("Stopping daemon...");
+    if (!useTui) console.log("Stopping daemon...");
     daemon.stop();
+    tui?.stop();
   };
   process.once("SIGINT", stop);
   process.once("SIGTERM", stop);
 
   try {
+    if (useTui) {
+      tui = new AuditTui({
+        events,
+        deviceName: config.name,
+        onTogglePause: () => {
+          daemon.togglePaused();
+        },
+        onKillCall: (callId) => {
+          daemon.cancelCall(callId);
+        },
+        onQuit: () => {
+          daemon.stop();
+        },
+      });
+      tui.start();
+    } else {
+      detachPlain = attachPlainLog(events);
+    }
     await daemon.run();
   } finally {
     process.off("SIGINT", stop);
     process.off("SIGTERM", stop);
+    tui?.stop();
+    detachPlain?.();
+    detachAudit();
   }
-  if (stoppedBySignal) console.log("Daemon stopped.");
+  if (stoppedBySignal && !useTui) console.log("Daemon stopped.");
 }
 
 async function connect(flags: Flags): Promise<void> {

@@ -26,6 +26,13 @@ import {
   type ServerToDeviceMessage,
 } from "@shellbri/protocol";
 import WebSocket from "ws";
+import {
+  asArgsRecord,
+  DaemonEventBus,
+  summarizeToolCall,
+  type ToolStatus,
+  type WsStatus,
+} from "./events.js";
 import type { DeviceConfig } from "./config.js";
 import { runExec } from "./exec.js";
 import {
@@ -45,7 +52,9 @@ import {
   stopSearch,
 } from "./search-sessions.js";
 import {
+  getProcessSession,
   killAllProcessSessions,
+  killProcessSession,
   listSessions,
   readProcess,
   sendInput,
@@ -57,6 +66,8 @@ import type { DeviceToServerMessage } from "@shellbri/protocol";
 import { z } from "zod";
 
 const HANDSHAKE_TIMEOUT_MS = 15_000;
+const MAX_EVENT_OUTPUT_CHARS = 12_000;
+const MAX_EVENT_DIFF_CHARS = 24_000;
 
 /** Tool names the daemon can execute locally. */
 export const LOCAL_TOOLS = [
@@ -104,6 +115,41 @@ export interface DaemonOptions {
   cliVersion?: string;
   log?: (line: string) => void;
   errorLog?: (line: string) => void;
+  /** Shared event bus for the TUI/audit log; a private bus is created when omitted. */
+  events?: DaemonEventBus;
+}
+
+function resultText(result: DeviceToolResult): string {
+  return result.content.map((part) => part.text).join("\n");
+}
+
+function previewText(text: string): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > 180 ? `${flat.slice(0, 177)}...` : flat;
+}
+
+function eventOutput(text: string): string {
+  if (text.length <= MAX_EVENT_OUTPUT_CHARS) return text;
+  return `${text.slice(0, MAX_EVENT_OUTPUT_CHARS)}\n[truncated]`;
+}
+
+function eventDiff(diff: string): string {
+  if (diff.length <= MAX_EVENT_DIFF_CHARS) return diff;
+  const cut = diff.lastIndexOf("\n", MAX_EVENT_DIFF_CHARS);
+  return `${diff.slice(0, cut > 0 ? cut : MAX_EVENT_DIFF_CHARS)}\n[truncated]`;
+}
+
+function isBlockedMessage(text: string): boolean {
+  return (
+    /blocked by (?:local )?policy/i.test(text) ||
+    /refusing to touch the daemon credential file/i.test(text) ||
+    /daemon paused by user/i.test(text)
+  );
+}
+
+function classifyResult(result: DeviceToolResult, text: string): ToolStatus {
+  if (!result.isError) return "ok";
+  return isBlockedMessage(text) ? "blocked" : "error";
 }
 
 function wsUrl(origin: string): string {
@@ -121,17 +167,22 @@ function wsUrl(origin: string): string {
  * exponential backoff until stopped or the credential is revoked/replaced.
  */
 export class DeviceDaemon {
+  readonly events: DaemonEventBus;
   private readonly config: DeviceConfig;
   private readonly options: Required<DaemonOptions>;
 
   private socket: WebSocket | null = null;
   private stopped = false;
+  private paused = false;
   private reconnectAttempt = 0;
   private connectedOnce = false;
   private readonly pending = new Map<string, AbortController>();
+  private readonly pendingTools = new Map<string, string>();
   private readonly cancelReasons = new Map<string, string>();
+  private readonly callSessions = new Map<string, string>();
   private sleepTimer: NodeJS.Timeout | null = null;
   private sleepResolve: (() => void) | null = null;
+  private lastWsStatus: WsStatus | null = null;
 
   private readonly log: (line: string) => void;
   private readonly errorLog: (line: string) => void;
@@ -140,6 +191,7 @@ export class DeviceDaemon {
 
   constructor(config: DeviceConfig, options: DaemonOptions) {
     this.config = config;
+    this.events = options.events ?? new DaemonEventBus();
     const defaultLog = (line: string): void => console.log(line);
     const defaultErrorLog = (line: string): void => console.error(line);
     this.options = {
@@ -150,28 +202,86 @@ export class DeviceDaemon {
       cliVersion: options.cliVersion ?? "0.1.0",
       log: options.log ?? defaultLog,
       errorLog: options.errorLog ?? defaultErrorLog,
+      events: this.events,
     };
     this.policy = buildPolicy(this.options.workspaceRoots);
     this.log = this.options.log;
     this.errorLog = this.options.errorLog;
     this.debug = this.options.debug
-      ? (line) => console.error(`[debug] ${line}`)
+      ? (line) => this.errorLog(`[debug] ${line}`)
       : () => undefined;
   }
 
-  private toolContext() {
+  isPaused(): boolean {
+    return this.paused;
+  }
+
+  setPaused(paused: boolean): void {
+    if (this.paused === paused) return;
+    this.paused = paused;
+    this.events.emit("daemon:paused", { paused });
+  }
+
+  togglePaused(): boolean {
+    this.setPaused(!this.paused);
+    return this.paused;
+  }
+
+  /** Sends SIGTERM to an active exec/start_process call or its process session. */
+  cancelCall(callId: string): boolean {
+    let acted = false;
+    const tool = this.pendingTools.get(callId);
+    const controller = this.pending.get(callId);
+    if (controller && (tool === EXEC_TOOL_NAME || tool === "start_process")) {
+      this.cancelReasons.set(callId, "cancelled by user (SIGTERM)");
+      controller.abort();
+      acted = true;
+    }
+    const sessionId = this.callSessions.get(callId);
+    if (sessionId !== undefined) {
+      const session = getProcessSession(sessionId);
+      if (session) {
+        if (session.running) {
+          killProcessSession(session, "SIGTERM");
+          acted = true;
+        }
+      } else {
+        this.callSessions.delete(callId);
+      }
+    }
+    return acted;
+  }
+
+  private setWsStatus(status: WsStatus): void {
+    if (this.lastWsStatus === status) return;
+    this.lastWsStatus = status;
+    this.events.emit("ws:status", {
+      status,
+      device: {
+        id: this.config.deviceId,
+        name: this.config.name,
+        origin: this.config.origin,
+        platform: this.config.platform,
+      },
+    });
+  }
+
+  private toolContext(onDiff?: (diff: string) => void) {
     return {
       workspaceRoots: this.options.workspaceRoots,
       blockedPaths: this.policy.blockedPaths,
       blockedCommands: this.policy.blockedCommands,
+      ...(onDiff ? { onDiff } : {}),
     };
   }
 
   stop(): void {
     if (this.stopped) return;
     this.stopped = true;
+    this.setWsStatus("offline");
     this.abortPending("Daemon stopped.");
     killAllProcessSessions();
+    this.callSessions.clear();
     const socket = this.socket;
     this.socket = null;
     if (socket) {
@@ -192,10 +302,15 @@ export class DeviceDaemon {
 
   /** Runs until stopped; throws FatalDaemonError when the credential is dead. */
   async run(): Promise<void> {
+    this.setWsStatus("connecting");
     while (!this.stopped) {
       const outcome = await this.connectOnce();
       if (this.stopped) break;
-      if (outcome.fatal) throw new FatalDaemonError(outcome.message);
+      if (outcome.fatal) {
+        this.setWsStatus("offline");
+        throw new FatalDaemonError(outcome.message);
+      }
+      this.setWsStatus("reconnecting");
       const delay = this.nextBackoff();
       this.errorLog(
         `Connection lost (${outcome.message}). Reconnecting in ${Math.ceil(delay / 1000)}s...`
@@ -307,6 +422,7 @@ export class DeviceDaemon {
     switch (message.type) {
       case "welcome":
         this.reconnectAttempt = 0;
+        this.setWsStatus("online");
         if (this.connectedOnce) {
           this.log(`Reconnected to ${this.config.origin} as "${this.config.name}".`);
         } else {
@@ -329,8 +445,29 @@ export class DeviceDaemon {
   }
 
   private async handleCall(ws: WebSocket, call: CallMessage): Promise<void> {
+    const startedAt = Date.now();
+    this.events.emit("tool:start", {
+      callId: call.id,
+      tool: call.tool,
+      summary: summarizeToolCall(call.tool, call.args),
+      args: asArgsRecord(call.args),
+      startedAt,
+    });
+
+    if (this.paused) {
+      const result = textToolResult("Daemon paused by user", true);
+      this.emitToolEnd(call.id, startedAt, result);
+      this.send(ws, { type: "result", id: call.id, ok: true, result } satisfies ResultMessage);
+      return;
+    }
+
     const controller = new AbortController();
     this.pending.set(call.id, controller);
+    this.pendingTools.set(call.id, call.tool);
+    let capturedDiff: string | undefined;
+    const toolCtx = this.toolContext((diff) => {
+      capturedDiff = eventDiff(diff);
+    });
     try {
       let result: DeviceToolResult;
       switch (call.tool) {
@@ -365,7 +502,7 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await readFile(parsed.data, this.toolContext());
+          result = await readFile(parsed.data, toolCtx);
           break;
         }
         case "write": {
@@ -374,7 +511,7 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await writeFile(parsed.data, this.toolContext());
+          result = await writeFile(parsed.data, toolCtx);
           break;
         }
         case "edit": {
@@ -383,7 +520,7 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await editFile(parsed.data, this.toolContext());
+          result = await editFile(parsed.data, toolCtx);
           break;
         }
         case "ls": {
@@ -392,7 +529,7 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await listDirectory(parsed.data, this.toolContext());
+          result = await listDirectory(parsed.data, toolCtx);
           break;
         }
         case "find": {
@@ -401,7 +538,7 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await startFind(parsed.data, this.toolContext());
+          result = await startFind(parsed.data, toolCtx);
           break;
         }
         case "grep": {
@@ -410,7 +547,7 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await startGrep(parsed.data, this.toolContext());
+          result = await startGrep(parsed.data, toolCtx);
           break;
         }
         case "get_more_results": {
@@ -437,7 +574,7 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await startProcess(parsed.data, this.toolContext());
+          result = await startProcess(parsed.data, toolCtx);
           break;
         }
         case "read_process": {
@@ -491,13 +628,59 @@ export class DeviceDaemon {
             true
           );
       }
+      this.rememberSession(call.id, call.tool, result);
+      this.emitToolEnd(call.id, startedAt, result, capturedDiff);
       this.send(ws, { type: "result", id: call.id, ok: true, result } satisfies ResultMessage);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
+      this.events.emit("tool:end", {
+        callId: call.id,
+        status: "error",
+        durationMs: Date.now() - startedAt,
+        resultPreview: previewText(message),
+        ...(message.length > 0 ? { output: eventOutput(message) } : {}),
+      });
       this.send(ws, { type: "result", id: call.id, ok: false, error: message } satisfies ResultMessage);
     } finally {
       this.pending.delete(call.id);
+      this.pendingTools.delete(call.id);
       this.cancelReasons.delete(call.id);
+    }
+  }
+
+  private emitToolEnd(
+    callId: string,
+    startedAt: number,
+    result: DeviceToolResult,
+    diff?: string
+  ): void {
+    const text = resultText(result);
+    const status = classifyResult(result, text);
+    this.events.emit("tool:end", {
+      callId,
+      status,
+      durationMs: Date.now() - startedAt,
+      resultPreview: previewText(text),
+      ...(diff !== undefined ? { diff } : {}),
+      ...(text.length > 0 ? { output: eventOutput(text) } : {}),
+    });
+  }
+
+  private rememberSession(callId: string, tool: string, result: DeviceToolResult): void {
+    if (result.isError) return;
+    const text = resultText(result);
+    const match =
+      tool === EXEC_TOOL_NAME
+        ? /sessionId=([A-Za-z0-9-]+)/.exec(text)
+        : tool === "start_process"
+          ? /Started process session ([A-Za-z0-9-]+)/.exec(text)
+          : null;
+    const sessionId = match?.[1];
+    if (sessionId === undefined) return;
+    this.callSessions.set(callId, sessionId);
+    if (this.callSessions.size > 200) {
+      const oldest = this.callSessions.keys().next().value;
+      if (oldest !== undefined) this.callSessions.delete(oldest);
     }
   }
 

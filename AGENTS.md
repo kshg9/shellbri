@@ -21,12 +21,13 @@ and executed there. The cloud never runs shell commands itself.
 
 ## Current status
 
-- Worker tests: 25 across 5 files. CLI tests: 36 across 7 files.
+- Worker tests: 25 across 5 files. CLI tests: 62 across 10 files.
   `npm run check` and `npm run build` are green.
 - Implemented: OAuth 2.1 provider (DCR + CIMD), consent page, GitHub/Google
   sign-in, console sessions, device pairing with browser-binding nonce,
   `DeviceSession` Durable Object, CLI `connect`/`daemon`/`status`/`logout`,
-  SolidJS + DaisyUI console, and the tool set listed below.
+  inline audit TUI and JSONL audit log, SolidJS + DaisyUI console, and the tool
+  set listed below.
 - GitHub sign-in is verified end to end. Google sign-in is implemented but not
   configured (no Google credentials in `.dev.vars`).
 - Trusted publishing setup is in progress: GitHub `npm` environment, trusted
@@ -114,13 +115,18 @@ packages/
     vitest.config.ts        Miniflare bindings, including test MCP_RESOURCE.
     wrangler.jsonc          Worker config, bindings, production MCP_RESOURCE.
   cli/
-    src/index.ts            CLI arg parsing, connect/daemon/logout/status.
+    src/index.ts            CLI arg parsing, connect/daemon/logout/status,
+                            TUI/plain mode selection.
     src/api.ts              Pairing HTTP client, PKCE, origin normalization.
     src/config.ts           device.json credential store (0600, atomic).
-    src/daemon.ts           WebSocket daemon, reconnect, tool dispatch.
+    src/events.ts           Typed daemon event bus and tool-call summaries.
+    src/audit.ts            JSONL audit log at <config-dir>/audit.jsonl.
+    src/tui.ts              Inline pi-tui audit TUI and plain logger.
+    src/daemon.ts           WebSocket daemon, reconnect, pause gate, tool
+                            dispatch, cancellation.
     src/exec.ts             exec tool (delegates to process sessions).
     src/process-sessions.ts Process sessions, spool files, signals, cursors.
-    src/fs-tools.ts         read/write/edit/ls, workspace confinement.
+    src/fs-tools.ts         read/write/edit/ls, workspace confinement, diffs.
     src/search-sessions.ts  find/grep via fd/rg, paging sessions.
     src/truncate.ts         Shared truncation contract and notices.
     src/policy.ts           Blocked paths/commands, get_config description.
@@ -227,6 +233,43 @@ README.md                   Short overview and quick start.
 - No chunking yet: frames are single JSON messages; CLI `maxPayload` is
   32 MiB. Large file/command payloads are bounded by tool schemas and
   truncation, not by a chunked envelope.
+
+### Audit TUI and JSONL log
+
+- `events.ts` defines a typed `DaemonEventBus`: `ws:status` (`connecting`,
+  `online`, `reconnecting`, `offline` plus device info), `tool:start`
+  (`callId`, `tool`, `summary`, `args`, `startedAt`), `tool:end` (`callId`,
+  `status: ok|error|blocked`, `durationMs`, `resultPreview`, optional `diff` and
+  `output`), and `daemon:paused`. `DeviceDaemon` emits every event; listeners are
+  isolated so UI/audit failures never break the transport.
+- `DeviceDaemon.setPaused`/`togglePaused` gate new calls before dispatch: they
+  return `isError: true` with `Daemon paused by user` and stay `blocked` without
+  closing the WebSocket. `cancelCall(callId)` aborts an active `exec` (SIGTERM,
+  then SIGKILL via `runExec`) or sends SIGTERM to an active `start_process`
+  session. `fs-tools.ts` calls `FsToolContext.onDiff` for `write`/`edit` so the
+  TUI can show a unified diff without changing MCP tool output.
+- `audit.ts` subscribes to `tool:start`/`tool:end` and appends one JSONL record
+  per completed/blocked/failed call to `<configDir>/audit.jsonl` (`0o600`):
+  `timestamp`, `tool`, `summary`, `status`, `durationMs`. It never stores raw
+  args, output, or credentials.
+- `tui.ts` uses `@earendil-works/pi-tui` `ProcessTerminal` + `TuiMainScreen`
+  (inline main-screen renderer, no alt-screen), auto-mounted by `index.ts` when
+  stdout/stdin are TTYs and `--plain` is absent, using full terminal height
+  (`terminal.rows - 1`). It renders a Pi-style stream of compact cards with a
+  cyan gutter + subtle tint for the selection, right-aligned duration/status
+  badges (reserved before truncating summaries), `$ command` previews for
+  `exec`/`start_process`, `+A / -D` diff summaries and collapsed colored diff
+  previews for `edit`/`write`, and amber `BLOCKED` badges. Calls newest-at-bottom
+  auto-tail; `Up`/`Down` or `j`/`k` always navigate the stream. `Enter`
+  expands/collapses the selected card inline (full command + up to 30 lines of
+  output/diff with a remaining-lines hint), `z` opens a read-only pager for the
+  selected card (`j`/`k`, `Ctrl+D`/`Ctrl+U`; `Esc`/`z` back), `/` runs a live
+  filter (`Esc` clears, `Enter` keeps), `p` pauses, `x` kills a selected
+  `exec`/`start_process`, and `q`/Ctrl+C restores the terminal, stops the
+  daemon, and exits 0. Footer:
+  `shown/total · device · status · [↑↓/jk] nav [enter] expand [/] filter
+  [p] pause [x] kill [q] quit`. Non-TTY or `--plain` mode uses one-line stdout
+  logs. Daemon console/debug logs are suppressed while the TUI owns the terminal.
 
 ### MCP tools
 
@@ -495,6 +538,8 @@ DO storage: `lastSeenAt` per device.
 - Rate limiting for pairing endpoints and approvals is not implemented.
 - Chunked WebSocket envelopes for large payloads are not implemented; frames
   are bounded by tool schemas and truncation.
+- The JSONL audit log has no rotation or size cap; records are small and
+  caller-owned under the config directory.
 - Google sign-in is implemented but unconfigured; account linking across
   providers is not implemented.
 - Usage dashboard, OS service install helpers, and PTY support are not built.

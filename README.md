@@ -14,7 +14,8 @@ npx @shellbri/cli connect --url https://shellbri.j22.workers.dev --name "my lapt
 ```
 
 Approve the 8-character code in the browser, then add the MCP URL to your
-client. The CLI keeps the machine connected and runs tool calls locally.
+client. The CLI keeps the machine connected and runs tool calls locally, with
+an inline audit TUI and a local JSONL audit log.
 
 ## Development
 

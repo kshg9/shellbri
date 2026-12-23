@@ -67,10 +67,37 @@ After pairing, `connect` keeps the daemon running in the foreground, so the
 device stays online and can run commands. It reconnects automatically with
 backoff; pressing Ctrl+C only takes the device offline.
 
+In a terminal, `connect` and `daemon` show an inline audit TUI below the
+current output (no alt-screen, scrollback preserved) using the full terminal
+height. It renders compact cards newest at the bottom, auto-tails new calls,
+and freezes the view when you navigate up:
+
+- `Up`/`Down` or `k`/`j` — always move the selection through the stream;
+  re-enter auto-tail at the newest call.
+- `Enter` — expand or collapse the selected card inline (full command plus up
+  to 30 lines of output, or a colored unified diff for `edit`/`write`). It
+  does not take over `j`/`k`.
+- `z` — open a read-only pager for the selected card's full output/diff
+  (`j`/`k` scroll, `Ctrl+D`/`Ctrl+U` page, `Esc`/`z` back to the stream).
+- `/` — live filter by tool, path, command, `blocked`, or `error`. `Esc` clears
+  and exits filter mode; `Enter` keeps the filter.
+- `p` — pause or resume the daemon. While paused, new calls fail immediately
+  with `Daemon paused by user` and stay marked `BLOCKED`; the WebSocket stays open.
+- `x` — send `SIGTERM` to the selected running `exec`/`start_process` call (or
+  its active process session).
+- `q` or `Ctrl+C` — restore the terminal, close the WebSocket, and exit.
+
+Completed, blocked, and failed calls are also appended as JSONL to
+`<config-dir>/audit.jsonl` (`0o600`) with `timestamp`, `tool`, `summary`,
+`status`, and `durationMs`. Raw args, output, and device credentials are never
+written there. Pass `--plain` (or run without a TTY) to disable the TUI and get
+one-line stdout logs instead.
+
 Other CLI commands:
 
 ```sh
 node packages/cli/dist/index.js daemon            # reconnect with saved credentials
+node packages/cli/dist/index.js daemon --plain    # one-line logs instead of the TUI
 node packages/cli/dist/index.js status
 node packages/cli/dist/index.js logout            # revoke the device and remove credentials
 node packages/cli/dist/index.js connect --force   # pair a new device
