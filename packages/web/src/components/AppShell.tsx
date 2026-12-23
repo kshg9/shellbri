@@ -3,7 +3,7 @@ import { api, providerLabel, type SessionInfo } from "../api";
 import Icon from "./Icon";
 import Logo from "./Logo";
 
-export type Page = "overview" | "console" | "login" | "device" | "authorize";
+export type Page = "overview" | "console" | "admin" | "login" | "device" | "authorize";
 
 function NavLink(props: { href: string; label: string; active: boolean }) {
   return (
@@ -65,6 +65,9 @@ export default function AppShell(props: {
               </Show>
               <NavLink href="/" label="Overview" active={props.page === "overview"} />
               <NavLink href="/console" label="Console" active={props.page === "console"} />
+              <Show when={props.session?.user?.isAdmin}>
+                <NavLink href="/admin/invites" label="Invites" active={props.page === "admin"} />
+              </Show>
               <Show
                 when={props.session?.user}
                 fallback={

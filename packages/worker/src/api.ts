@@ -15,6 +15,7 @@ import {
   revokeDeviceForUser,
 } from "./devices";
 import { jsonResponse } from "./html";
+import { isAdminIdentity } from "./invites";
 import {
   buildAuthorizeUrl,
   configuredProviders,
@@ -48,7 +49,9 @@ async function readJson(request: Request): Promise<Record<string, unknown> | nul
 export async function handleApiSession(request: Request, env: Env): Promise<Response> {
   const user = await getSessionUser(request, env);
   return jsonResponse({
-    user: user ? { login: user.login, provider: user.provider } : null,
+    user: user
+      ? { login: user.login, provider: user.provider, isAdmin: isAdminIdentity(user, env) }
+      : null,
     providers: configuredProviders(env),
     mcpUrl: env.MCP_RESOURCE,
   });

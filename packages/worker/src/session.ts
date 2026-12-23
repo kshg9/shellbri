@@ -70,6 +70,7 @@ export async function getSessionUser(request: Request, env: Env): Promise<User |
 
   return {
     id: row.id,
+    githubId: row.github_id,
     login: row.login,
     email: row.email,
     provider: row.github_id ? "github" : "google",

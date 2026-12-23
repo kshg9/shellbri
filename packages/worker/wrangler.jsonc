@@ -13,7 +13,12 @@
 	"vars": {
 		// The exact URL MCP clients connect to. Every issued token is bound to it.
 		// Change this to your deployed URL before deploying.
-		"MCP_RESOURCE": "https://shellbri.j22.workers.dev/mcp"
+		"MCP_RESOURCE": "https://shellbri.j22.workers.dev/mcp",
+		// Require single-use expiring invite links for new accounts.
+		"INVITE_ONLY": "true",
+		"MAX_USERS": "60",
+		// GitHub username of the instance owner who can manage invites at /admin/invites.
+		"ADMIN_GITHUB_LOGIN": "kshg9"
 	},
 	"kv_namespaces": [
 		{

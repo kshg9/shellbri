@@ -10,8 +10,9 @@ import {
   providerLabel,
   type Provider,
 } from "./providers";
+import { isAdminIdentity, isInviteOnly, maxUsersLimit } from "./invites";
 import { createSession, sessionCookie } from "./session";
-import { upsertUser } from "./users";
+import { signInOrRegisterUser } from "./users";
 
 const LOGIN_STATE_COOKIE = "shellbri_login_state";
 const LOGIN_TTL_SECONDS = 10 * 60;
@@ -20,6 +21,7 @@ interface ConsoleLoginRecord {
   provider: Provider;
   verifier: string;
   next: string;
+  invite?: string;
 }
 
 /** Only allow redirects back to a path on this site. */
@@ -43,10 +45,12 @@ export async function startConsoleLogin(
     );
   }
 
-  const next = safeNextPath(new URL(request.url).searchParams.get("next"));
+  const url = new URL(request.url);
+  const next = safeNextPath(url.searchParams.get("next"));
+  const invite = url.searchParams.get("invite")?.trim() || undefined;
   const state = randomToken(16);
   const verifier = randomToken(32);
-  const record: ConsoleLoginRecord = { provider, verifier, next };
+  const record: ConsoleLoginRecord = { provider, verifier, next, ...(invite ? { invite } : {}) };
   await env.OAUTH_KV.put(`console-login:${state}`, JSON.stringify(record), {
     expirationTtl: LOGIN_TTL_SECONDS,
   });
@@ -105,7 +109,12 @@ export async function finishConsoleLogin(
     ) {
       throw new Error("Invalid login record");
     }
-    record = { provider: parsed.provider, verifier: parsed.verifier, next: parsed.next };
+    record = {
+      provider: parsed.provider,
+      verifier: parsed.verifier,
+      next: parsed.next,
+      ...(typeof parsed.invite === "string" && parsed.invite ? { invite: parsed.invite } : {}),
+    };
   } catch {
     return loginErrorPage("Sign-in failed", "The sign-in state was invalid. Start again.");
   }
@@ -132,8 +141,25 @@ export async function finishConsoleLogin(
       codeVerifier: record.verifier,
     });
     const profile = await fetchProfile(routeProvider, accessToken);
-    const user = await upsertUser(env.DB, profile);
-    const sessionToken = await createSession(env.DB, user.id);
+    const result = await signInOrRegisterUser(env.DB, profile, {
+      inviteOnly: isInviteOnly(env),
+      inviteToken: record.invite,
+      maxUsers: maxUsersLimit(env),
+      isAdmin: isAdminIdentity(
+        {
+          login: profile.login,
+          provider: profile.provider,
+          githubId: profile.provider === "github" ? profile.providerId : null,
+        },
+        env
+      ),
+    });
+    if (!result.ok) {
+      const response = loginErrorPage("Invite required", result.error, 403);
+      response.headers.append("Set-Cookie", clearStateCookie);
+      return response;
+    }
+    const sessionToken = await createSession(env.DB, result.user.id);
 
     const headers = new Headers();
     headers.append("Set-Cookie", clearStateCookie);

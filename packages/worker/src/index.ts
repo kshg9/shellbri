@@ -27,7 +27,7 @@ import { z } from "zod";
 import { handleDefaultRequest } from "./router";
 import { callDeviceTool, getDeviceStatus } from "./device-runtime";
 import { listDevices } from "./devices";
-import type { User } from "./users";
+import { userExists, type User } from "./users";
 
 // cloudflare:workers types the env as Cloudflare.Env; at runtime it is our Env
 // (including the OAUTH_PROVIDER helper injected by the OAuth layer).
@@ -537,9 +537,28 @@ const oauthProvider = new OAuthProvider<Env>({
 
   apiRoute: "/mcp",
   apiHandler: {
-    fetch(request, _env, ctx) {
+    async fetch(request, env, ctx) {
       const auth = (ctx as ExecutionContext<User> & { auth?: ResourceAuth }).auth;
       const props = (ctx as ExecutionContext<User>).props;
+
+      if (props && typeof props.id === "string") {
+        const active = await userExists(env.DB, props.id);
+        if (!active) {
+          return new Response(
+            JSON.stringify({
+              error: "invalid_token",
+              error_description: "Account access has been revoked.",
+            }),
+            {
+              status: 401,
+              headers: {
+                "Content-Type": "application/json",
+                "Cache-Control": "no-store",
+              },
+            }
+          );
+        }
+      }
 
       // Pass the verified token and the decrypted grant props into the SDK as
       // AuthInfo. The server factory above reads extra.user in the ping tool.

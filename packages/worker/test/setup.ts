@@ -12,5 +12,6 @@ beforeEach(async () => {
   await env.DB.prepare("DELETE FROM pairing_codes").run();
   await env.DB.prepare("DELETE FROM devices").run();
   await env.DB.prepare("DELETE FROM console_sessions").run();
+  await env.DB.prepare("DELETE FROM invites").run();
   await env.DB.prepare("DELETE FROM users").run();
 });

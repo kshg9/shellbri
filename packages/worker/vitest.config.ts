@@ -17,6 +17,7 @@ export default defineConfig({
           // Tests request SELF at http://localhost:8787; the origin guard must
           // accept that even when wrangler.jsonc points MCP_RESOURCE at prod.
           MCP_RESOURCE: "http://localhost:8787/mcp",
+          INVITE_ONLY: "false",
         },
       },
     }),

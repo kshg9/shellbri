@@ -3,6 +3,7 @@ import { api, type SessionInfo } from "./api";
 import AppShell, { type Page } from "./components/AppShell";
 import { Card } from "./components/Card";
 import Spinner from "./components/Spinner";
+import AdminInvites from "./pages/AdminInvites";
 import Consent from "./pages/Consent";
 import Console from "./pages/Console";
 import DeviceVerify from "./pages/DeviceVerify";
@@ -52,7 +53,9 @@ export default function App() {
         ? "login"
         : path === "/console"
           ? "console"
-          : path === "/device"
+          : path === "/admin" || path === "/admin/invites"
+            ? "admin"
+            : path === "/device"
             ? "device"
             : path === "/authorize"
               ? "authorize"
@@ -74,6 +77,8 @@ export default function App() {
           <Login session={session()} />
         ) : path === "/console" ? (
           <Console session={session()} />
+        ) : path === "/admin" || path === "/admin/invites" ? (
+          <AdminInvites />
         ) : path === "/device" ? (
           <DeviceVerify />
         ) : path === "/authorize" ? (

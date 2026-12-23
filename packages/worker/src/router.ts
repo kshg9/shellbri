@@ -1,4 +1,10 @@
 import {
+  handleAdminInviteRevokeApi,
+  handleAdminInvitesCreateApi,
+  handleAdminInvitesListApi,
+  handleAdminUserRevokeApi,
+} from "./admin";
+import {
   handleApiAuthorizeDecision,
   handleApiAuthorizeInfo,
   handleApiDeviceDecision,
@@ -11,7 +17,7 @@ import {
 } from "./api";
 import { providerCallback } from "./auth";
 import { handleDeviceWebSocket, pollDevice, revokeDevice, startDevice } from "./devices";
-import { jsonResponse, textResponse } from "./html";
+import { jsonResponse, redirectResponse, textResponse } from "./html";
 import { startConsoleLogin } from "./login";
 
 function methodNotAllowed(allow: string): Response {
@@ -58,8 +64,31 @@ export async function handleDefaultRequest(request: Request, env: Env): Promise<
     if (method === "POST") return handleApiAuthorizeDecision(request, env);
     return methodNotAllowed("GET, POST");
   }
+  if (pathname === "/api/admin/invites") {
+    if (method === "GET") return handleAdminInvitesListApi(request, env);
+    if (method === "POST") return handleAdminInvitesCreateApi(request, env);
+    return methodNotAllowed("GET, POST");
+  }
+  const apiRevokeInviteMatch = /^\/api\/admin\/invites\/([^/]+)\/revoke$/.exec(pathname);
+  if (apiRevokeInviteMatch) {
+    if (method !== "POST") return methodNotAllowed("POST");
+    return handleAdminInviteRevokeApi(request, env, decodeURIComponent(apiRevokeInviteMatch[1]!));
+  }
+  const apiRevokeUserMatch = /^\/api\/admin\/users\/([^/]+)\/revoke$/.exec(pathname);
+  if (apiRevokeUserMatch) {
+    if (method !== "POST") return methodNotAllowed("POST");
+    return handleAdminUserRevokeApi(request, env, decodeURIComponent(apiRevokeUserMatch[1]!));
+  }
   if (pathname.startsWith("/api/")) {
     return jsonResponse({ error: "not_found", message: "Unknown API route." }, 404);
+  }
+
+  // Short invite links: /invite/<token> -> /login?invite=<token>
+  const inviteMatch = /^\/invite\/([^/]+)$/.exec(pathname);
+  if (inviteMatch) {
+    if (method !== "GET") return methodNotAllowed("GET");
+    const token = decodeURIComponent(inviteMatch[1]!);
+    return redirectResponse(`/login?invite=${encodeURIComponent(token)}`);
   }
 
   // Console login start and provider callbacks (shared with MCP consent).

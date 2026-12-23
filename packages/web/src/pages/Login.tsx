@@ -9,8 +9,15 @@ import Logo from "../components/Logo";
 export default function Login(props: { session: SessionInfo | null }) {
   const params = new URLSearchParams(window.location.search);
   const next = params.get("next") ?? "/console";
+  const invite = params.get("invite")?.trim() || null;
   const error = params.get("error");
   const providers = () => props.session?.providers ?? [];
+
+  const loginHref = (provider: string) => {
+    const q = new URLSearchParams({ next });
+    if (invite) q.set("invite", invite);
+    return `/login/${provider}?${q.toString()}`;
+  };
 
   createEffect(() => {
     if (props.session?.user) window.location.replace(next);
@@ -31,6 +38,12 @@ export default function Login(props: { session: SessionInfo | null }) {
           </div>
         </header>
 
+        <Show when={invite && !error}>
+          <Alert tone="info">
+            Invite link detected. Sign in below to activate your account (this link can only be used once).
+          </Alert>
+        </Show>
+
         <Show when={error}>
           <Alert tone="error">
             {error === "access_denied" ? "Sign-in was cancelled." : "Sign-in failed. Try again."}
@@ -50,7 +63,7 @@ export default function Login(props: { session: SessionInfo | null }) {
             <For each={providers()}>
               {(provider) => (
                 <ButtonLink
-                  href={`/login/${provider}?next=${encodeURIComponent(next)}`}
+                  href={loginHref(provider)}
                   variant="primary"
                   class="w-full"
                 >

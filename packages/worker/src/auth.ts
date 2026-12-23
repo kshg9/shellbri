@@ -11,8 +11,9 @@ import {
   fetchProfile,
   type Provider,
 } from "./providers";
+import { isAdminIdentity, isInviteOnly, maxUsersLimit } from "./invites";
 import { createSession, sessionCookie } from "./session";
-import { upsertUser, type User } from "./users";
+import { signInOrRegisterUser, type User } from "./users";
 
 interface UpstreamData {
   verifier: string;
@@ -61,7 +62,22 @@ export async function providerCallback(
       codeVerifier: data.verifier,
     });
     const profile = await fetchProfile(routeProvider, accessToken);
-    const user = await upsertUser(env.DB, profile);
+    const result = await signInOrRegisterUser(env.DB, profile, {
+      inviteOnly: isInviteOnly(env),
+      maxUsers: maxUsersLimit(env),
+      isAdmin: isAdminIdentity(
+        {
+          login: profile.login,
+          provider: profile.provider,
+          githubId: profile.provider === "github" ? profile.providerId : null,
+        },
+        env
+      ),
+    });
+    if (!result.ok) {
+      return authFailurePage("Invite required", result.error, 403);
+    }
+    const user = result.user;
     const sessionToken = await createSession(env.DB, user.id);
 
     const { redirectTo } = await oauth.completeAuthorization({
@@ -110,7 +126,7 @@ function renderAuthError(error: unknown): Response {
   throw error;
 }
 
-function authFailurePage(title: string, message: string): Response {
+function authFailurePage(title: string, message: string, status = 400): Response {
   return htmlResponse(
     page(
       title,
@@ -118,6 +134,6 @@ function authFailurePage(title: string, message: string): Response {
        <p class="error">${escapeHtml(message)}</p>
        <p class="muted">Close this tab and start again from your app.</p>`
     ),
-    400
+    status
   );
 }
