@@ -1,6 +1,19 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { visibleWidth } from "@earendil-works/pi-tui";
-import { AuditComponent, AuditState } from "../src/tui.js";
+import {
+  CURSOR_MARKER,
+  renderFakeCursor,
+  visibleWidth,
+} from "@earendil-works/pi-tui";
+import {
+  AuditComponent,
+  AuditState,
+  formatCallSnapshot,
+  formatWorkspaceForFooter,
+  resolveEditorCommand,
+} from "../src/tui.js";
 import type { ToolStartEvent } from "../src/events.js";
 
 function start(
@@ -86,10 +99,8 @@ describe("AuditState selection and auto-tail", () => {
     expect(state.expandedId).toBeNull();
     state.toggleExpand();
     expect(state.expandedId).toBe("1");
-    expect(state.inspectorOpen).toBe(true);
     state.toggleExpand();
     expect(state.expandedId).toBeNull();
-    expect(state.inspectorOpen).toBe(false);
   });
 });
 
@@ -169,7 +180,7 @@ describe("AuditState Pi-style card rendering", () => {
       resultPreview: "Path is blocked by local policy",
     });
 
-    const lines = render(state, 120, 15, false, 2_100);
+    const lines = render(state, 140, 15, false, 2_100);
     expect(lines).toHaveLength(15);
     const execLine = lines.find((line) => line.includes("echo hello"));
     expect(execLine).toBeDefined();
@@ -192,18 +203,16 @@ describe("AuditState Pi-style card rendering", () => {
     expect(blockedIndex - execIndex).toBeGreaterThanOrEqual(4);
     expect(lines.slice(execIndex + 1, blockedIndex).every((line) => line.replace(/▎/g, "").trim() === "")).toBe(true);
 
-    const footer = lines[lines.length - 1]!;
-    expect(footer).toContain("2/2");
-    expect(footer).toContain("laptop");
-    expect(footer).toContain("online");
-    expect(footer).toContain("[↑↓/jk] nav");
-    expect(footer).toContain("[enter] expand");
-    expect(footer).toContain("[/] filter");
-    expect(footer).toContain("[p] pause");
-    expect(footer).toContain("[x] kill");
-    expect(footer).toContain("[q] quit");
+    expect(lines[lines.length - 3]).toBe("─".repeat(140));
+    const footerStatus = lines[lines.length - 2]!;
+    const footerHints = lines[lines.length - 1]!;
+    expect(footerStatus).toContain("2/2 · 1 err · ● laptop · online");
+    expect(footerStatus.trimEnd().endsWith("● laptop · online")).toBe(true);
+    expect(footerHints).toBe(
+      "[jk] nav  [enter] expand  [ctrl+o] all  [ctrl+g] edit  [/] filter  [p] pause  [x] kill  [q] quit"
+    );
 
-    for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(120);
+    for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(140);
     const narrow = render(state, 20, 12, false, 2_100);
     expect(narrow).toHaveLength(12);
     for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(20);
@@ -365,7 +374,11 @@ describe("AuditState Pi-style card rendering", () => {
     state.appendFilter("ex");
     const lines = render(state, 80, 12, false);
     expect(lines).toHaveLength(12);
-    expect(lines[lines.length - 2]!.trimEnd()).toBe("> ex▌");
+    expect(lines[lines.length - 3]).toBe("─".repeat(80));
+    const promptLine = lines[lines.length - 2]!;
+    expect(promptLine.startsWith(`> ex${CURSOR_MARKER}${renderFakeCursor(" ")}`)).toBe(true);
+    expect(promptLine.trimEnd().endsWith("1/1 matches")).toBe(true);
+    expect(promptLine).not.toContain("▌");
     expect(lines[lines.length - 1]).toContain("paused");
     expect(lines[lines.length - 1]).toContain("1/1");
   });
@@ -392,11 +405,11 @@ describe("AuditState expansion and pager", () => {
     // Full command lines are visible.
     expect(expanded.some((line) => line.includes("echo 3"))).toBe(true);
     expect(expanded.some((line) => line.includes("echo 4"))).toBe(true);
-    // Output is capped to fit the screen (accounting for top/bottom card padding) with a remaining hint.
+    // Output is capped to fit the screen (accounting for the 2-row footer, hairline, and card padding).
     expect(expanded.some((line) => line.includes("out 0"))).toBe(true);
-    expect(expanded.some((line) => line.includes("out 11"))).toBe(true);
-    expect(expanded.some((line) => line.includes("out 12"))).toBe(false);
-    expect(expanded.some((line) => line.includes("… 28 more lines"))).toBe(true);
+    expect(expanded.some((line) => line.includes("out 9"))).toBe(true);
+    expect(expanded.some((line) => line.includes("out 10"))).toBe(false);
+    expect(expanded.some((line) => line.includes("… 30 more lines"))).toBe(true);
     for (const line of expanded) expect(visibleWidth(line)).toBeLessThanOrEqual(60);
 
     component.handleInput("\r");
@@ -406,7 +419,7 @@ describe("AuditState expansion and pager", () => {
     expect(collapsed.some((line) => line.includes("out 0"))).toBe(false);
   });
 
-  it("keeps j/k navigating the call stream even while a card is expanded", () => {
+  it("auto-collapses the expanded card when j/k or arrows move selection in compact mode", () => {
     const state = new AuditState();
     state.applyToolStart(start("1", "exec", "echo one", 1_000, { command: "echo one" }));
     state.applyToolEnd({ callId: "1", status: "ok", durationMs: 4, resultPreview: "ok" });
@@ -421,9 +434,162 @@ describe("AuditState expansion and pager", () => {
 
     component.handleInput("j");
     expect(state.selected()?.callId).toBe("2");
-    expect(state.expandedId).toBe("1");
+    expect(state.expandedId).toBeNull();
     component.handleInput("k");
     expect(state.selected()?.callId).toBe("1");
+
+    state.toggleExpand();
+    expect(state.expandedId).toBe("1");
+    state.moveSelection(1);
+    expect(state.expandedId).toBeNull();
+    state.moveSelection(-1);
+    state.toggleExpand();
+    state.moveSelection(-1);
+    expect(state.expandedId).toBeNull();
+  });
+
+  it("toggles expandAll with ctrl+o and keeps cards expanded across j/k", () => {
+    const state = new AuditState();
+    state.applyToolStart(start("1", "read", "one.txt", 1_000, { path: "one.txt" }));
+    state.applyToolEnd({
+      callId: "1",
+      status: "ok",
+      durationMs: 4,
+      resultPreview: "ok",
+      output: Array.from({ length: 20 }, (_, i) => `one-${i}`).join("\n"),
+    });
+    state.applyToolStart(start("2", "read", "two.txt", 2_000, { path: "two.txt" }));
+    state.applyToolEnd({
+      callId: "2",
+      status: "ok",
+      durationMs: 4,
+      resultPreview: "ok",
+      output: Array.from({ length: 20 }, (_, i) => `two-${i}`).join("\n"),
+    });
+    state.applyToolStart(start("3", "read", "three.txt", 3_000, { path: "three.txt" }));
+    state.applyToolEnd({
+      callId: "3",
+      status: "ok",
+      durationMs: 4,
+      resultPreview: "ok",
+      output: Array.from({ length: 20 }, (_, i) => `three-${i}`).join("\n"),
+    });
+    const component = makeComponent(state, 40);
+
+    component.handleInput("\x0f");
+    expect(state.expandAll).toBe(true);
+    const expanded = [...component.render(80)];
+    expect(expanded.some((line) => line.includes("one-0"))).toBe(true);
+    expect(expanded.some((line) => line.includes("two-0"))).toBe(true);
+    expect(expanded.some((line) => line.includes("three-0"))).toBe(true);
+    expect(expanded.slice(-2).join("\n")).toContain("expanded");
+
+    component.handleInput("k");
+    expect(state.expandAll).toBe(true);
+    const afterMove = [...component.render(80)];
+    expect(afterMove.some((line) => line.includes("one-0"))).toBe(true);
+    expect(afterMove.some((line) => line.includes("two-0"))).toBe(true);
+    expect(afterMove.some((line) => line.includes("three-0"))).toBe(true);
+    for (const line of afterMove) expect(visibleWidth(line)).toBeLessThanOrEqual(80);
+
+    state.toggleExpand();
+    expect(state.expandedId).not.toBeNull();
+    component.handleInput("\x0f");
+    expect(state.expandAll).toBe(false);
+    expect(state.expandedId).toBeNull();
+    const compact = [...component.render(80)];
+    expect(compact.some((line) => line.includes("one-0"))).toBe(false);
+    expect(compact.slice(-2).join("\n")).not.toContain("expanded");
+  });
+
+  it("shows key non-command args only in expanded cards", () => {
+    const state = new AuditState();
+    state.applyToolStart(
+      start("1", "read", "src/app.ts", 1_000, {
+        path: "src/app.ts",
+        offset: 40,
+        limit: 20,
+      }),
+    );
+    state.applyToolEnd({ callId: "1", status: "ok", durationMs: 3, resultPreview: "ok" });
+    const component = makeComponent(state, 20);
+    const collapsed = [...component.render(80)].join("\n");
+    expect(collapsed).not.toContain("offset=40");
+
+    component.handleInput("\r");
+    const expanded = [...component.render(80)].join("\n");
+    expect(expanded).toContain("offset=40 · limit=20");
+  });
+
+  it("shows a footer error counter for error and blocked calls", () => {
+    const state = new AuditState();
+    state.applyWsStatus(device());
+    state.applyToolStart(start("1", "read", "a.txt", 1_000));
+    state.applyToolEnd({ callId: "1", status: "ok", durationMs: 1, resultPreview: "ok" });
+    state.applyToolStart(start("2", "read", "b.txt", 2_000));
+    state.applyToolEnd({ callId: "2", status: "error", durationMs: 1, resultPreview: "boom" });
+    state.applyToolStart(start("3", "exec", "rm", 3_000, { command: "rm" }));
+    state.applyToolEnd({ callId: "3", status: "blocked", durationMs: 1, resultPreview: "blocked" });
+
+    const lines = render(state, 80, 12, false);
+    const footer = lines.slice(-2).join("\n");
+    expect(footer).toContain("3/3 · 2 err");
+    expect(footer).toContain(
+      "jk nav · ⏎ expand · ^o all · ^g edit · / filter · p pause · x kill · q quit"
+    );
+    expect(footer).not.toContain("…");
+  });
+
+  it("shows a Pi-style ~ workspace hint in the footer", () => {
+    expect(formatWorkspaceForFooter(["/home/alice/Projects/mcp"], "/home/alice")).toBe(
+      "~/Projects/mcp"
+    );
+    expect(formatWorkspaceForFooter(["/home/alice"], "/home/alice")).toBe("~");
+    expect(
+      formatWorkspaceForFooter(["/home/alice/a", "/home/alice/b"], "/home/alice")
+    ).toBe("~/a (+1)");
+    expect(formatWorkspaceForFooter(["/tmp/work"], "/home/alice")).toBe("/tmp/work");
+
+    const state = new AuditState();
+    state.applyWsStatus(device());
+    state.workspaceRoots = [path.join(os.homedir(), "Projects", "pers", "mcp")];
+    const lines = render(state, 90, 12, false);
+    const footer = lines.slice(-2).join("\n");
+    expect(footer).toContain(`~${path.sep}Projects${path.sep}pers${path.sep}mcp`);
+  });
+
+  it("renders cleanly at narrow and short dimensions with the footer pinned last", () => {
+    const state = new AuditState();
+    state.applyWsStatus(device());
+    const longOutput = Array.from({ length: 80 }, (_, i) => `line-${i}-${"x".repeat(30)}`).join("\n");
+    state.applyToolStart(start("1", "read", "a-very-long-file-name.ts", 1_000));
+    state.applyToolEnd({ callId: "1", status: "ok", durationMs: 5, resultPreview: "ok", output: longOutput });
+    state.applyToolStart(start("2", "grep", "needle", 2_000, { pattern: "needle" }));
+    state.applyToolEnd({ callId: "2", status: "ok", durationMs: 5, resultPreview: "ok" });
+
+    const small = render(state, 50, 12, false);
+    expect(small).toHaveLength(12);
+    for (const line of small) expect(visibleWidth(line)).toBeLessThanOrEqual(50);
+    expect(small.slice(-2).join("\n")).toContain("2/2");
+
+    state.toggleExpandAll();
+    const expandedSmall = render(state, 50, 12, false);
+    expect(expandedSmall).toHaveLength(12);
+    for (const line of expandedSmall) expect(visibleWidth(line)).toBeLessThanOrEqual(50);
+    expect(expandedSmall.slice(-2).join("\n")).toContain("expanded");
+
+    const shorter = render(state, 30, 4, false);
+    expect(shorter).toHaveLength(4);
+    for (const line of shorter) expect(visibleWidth(line)).toBeLessThanOrEqual(30);
+    expect(shorter[shorter.length - 1]).toContain("2/2");
+
+    state.toggleExpandAll();
+    state.enterFilter();
+    const filteredShort = render(state, 30, 4, false);
+    expect(filteredShort).toHaveLength(4);
+    expect(filteredShort[filteredShort.length - 2]).toContain(CURSOR_MARKER);
+    for (const line of filteredShort) expect(visibleWidth(line)).toBeLessThanOrEqual(30);
+    expect(filteredShort[filteredShort.length - 1]).toContain("2/2");
   });
 
   it("opens a read-only pager with z, scrolls it without moving selection, and closes with Esc", () => {
@@ -438,7 +604,9 @@ describe("AuditState expansion and pager", () => {
     const first = [...component.render(80)];
     expect(first[0]).toContain("exec");
     expect(first[1]).toContain("$ echo many");
-    expect(first[first.length - 1]).toContain("[esc/z] back");
+    expect(first[first.length - 2]).toContain("pager · L1-17/42");
+    expect(first[first.length - 1]).toBe("jk scroll · ^d/^u page · ^g edit · esc back");
+    expect(first[first.length - 3]).toBe("─".repeat(80));
     expect(first.some((line) => line.includes("out 0"))).toBe(true);
     expect(first.some((line) => line.includes("out 39"))).toBe(false);
 
@@ -450,8 +618,452 @@ describe("AuditState expansion and pager", () => {
     state.scrollPager(1_000);
     const bottom = [...component.render(80)];
     expect(bottom.some((line) => line.includes("out 39"))).toBe(true);
+    expect(bottom[bottom.length - 2]).toContain("pager · L26-42/42");
 
     component.handleInput("\x1b");
     expect(state.pagerOpen).toBe(false);
+  });
+
+  it("invokes the editor handler on ctrl+g without triggering it while filtering", () => {
+    const state = new AuditState();
+    state.applyToolStart(start("1", "read", "README.md", 1_000, { path: "README.md" }));
+    state.applyToolEnd({ callId: "1", status: "ok", durationMs: 4, resultPreview: "ok" });
+    let opened = 0;
+    const component = new AuditComponent({
+      state,
+      rows: () => 20,
+      color: () => false,
+      onChange: () => {},
+      onTogglePause: () => {},
+      onKillCall: () => {},
+      onQuit: () => {},
+      onOpenEditor: () => {
+        opened++;
+      },
+    });
+    component.handleInput("\x07");
+    expect(opened).toBe(1);
+    state.enterFilter();
+    component.handleInput("\x07");
+    expect(opened).toBe(1);
+  });
+});
+
+describe("AuditState responsive footer and layout", () => {
+  it("renders the fullscreen 160x36 footer with two rows, wide keybar, and pinned counters", () => {
+    const state = new AuditState();
+    state.applyWsStatus(device());
+    state.workspaceRoots = [path.join(os.homedir(), "Projects", "pers", "mcp")];
+    for (let index = 0; index < 12; index++) {
+      state.applyToolStart(start(String(index + 1), "read", `file-${index}.txt`, 1_000 + index));
+      const status: "ok" | "error" | "blocked" =
+        index === 10 ? "error" : index === 11 ? "blocked" : "ok";
+      state.applyToolEnd({
+        callId: String(index + 1),
+        status,
+        durationMs: 1,
+        resultPreview: status === "ok" ? "ok" : "boom",
+      });
+    }
+    state.toggleExpandAll();
+
+    const lines = render(state, 160, 36, false);
+    expect(lines).toHaveLength(36);
+    expect(lines[33]).toBe("─".repeat(160));
+    expect(lines[34]!.startsWith(`~${path.sep}Projects${path.sep}pers${path.sep}mcp`)).toBe(true);
+    expect(lines[34]).toContain("12/12 · 2 err · expanded · ● laptop · online");
+    expect(lines[34]!.trimEnd().endsWith("● laptop · online")).toBe(true);
+    expect(lines[35]).toBe(
+      "[jk] nav  [enter] expand  [ctrl+o] all  [ctrl+g] edit  [/] filter  [p] pause  [x] kill  [q] quit"
+    );
+    for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(160);
+  });
+
+  it("colors footer status, errors, and expanded marker when color is enabled", () => {
+    const state = new AuditState();
+    state.applyWsStatus(device());
+    state.applyToolStart(start("1", "read", "a.txt", 1_000));
+    state.applyToolEnd({ callId: "1", status: "ok", durationMs: 1, resultPreview: "ok" });
+    state.applyToolStart(start("2", "read", "b.txt", 2_000));
+    state.applyToolEnd({ callId: "2", status: "error", durationMs: 1, resultPreview: "boom" });
+    state.applyToolStart(start("3", "read", "c.txt", 3_000));
+    state.applyToolEnd({ callId: "3", status: "blocked", durationMs: 1, resultPreview: "no" });
+    state.toggleExpandAll();
+
+    const online = render(state, 160, 20, true).join("\n");
+    expect(online).toContain("\x1b[32m●\x1b[39m");
+    expect(online).toContain("\x1b[32monline\x1b[39m");
+    expect(online).toContain("\x1b[31m2 err\x1b[39m");
+    expect(online).toContain("\x1b[36mexpanded\x1b[39m");
+
+    state.wsStatus = "reconnecting";
+    const reconnecting = render(state, 160, 20, true).join("\n");
+    expect(reconnecting).toContain("\x1b[33m●\x1b[39m");
+    expect(reconnecting).toContain("\x1b[33mreconnecting\x1b[39m");
+
+    state.wsStatus = "offline";
+    const offline = render(state, 160, 20, true).join("\n");
+    expect(offline).toContain("\x1b[31m●\x1b[39m");
+    expect(offline).toContain("\x1b[31moffline\x1b[39m");
+
+    state.wsStatus = "online";
+    state.applyPaused({ paused: true });
+    const paused = render(state, 160, 20, true).join("\n");
+    expect(paused).toContain("\x1b[33m●\x1b[39m");
+    expect(paused).toContain("\x1b[33mpaused\x1b[39m");
+  });
+
+  it("fits compact footer controls on half-screen 78x36 and 72x24 layouts", () => {
+    const state = new AuditState();
+    state.applyWsStatus(device());
+    state.workspaceRoots = [path.join(os.homedir(), "Projects", "pers", "mcp")];
+    state.applyToolStart(start("1", "read", "README.md", 1_000));
+    state.applyToolEnd({ callId: "1", status: "ok", durationMs: 2, resultPreview: "ok" });
+
+    const compact =
+      "jk nav · ⏎ expand · ^o all · ^g edit · / filter · p pause · x kill · q quit";
+    const half = render(state, 78, 36, false);
+    expect(half).toHaveLength(36);
+    expect(half[33]).toBe("─".repeat(78));
+    expect(half[34]!.startsWith(`~${path.sep}Projects${path.sep}pers${path.sep}mcp`)).toBe(true);
+    expect(half[34]).toContain("● laptop · online");
+    expect(half[34]!.trimEnd().endsWith("1/1 · ● laptop · online")).toBe(true);
+    expect(half[35]).toBe(compact);
+    expect(half[35]).not.toContain("…");
+    for (const line of half) expect(visibleWidth(line)).toBeLessThanOrEqual(78);
+
+    const narrow = render(state, 72, 24, false);
+    expect(narrow).toHaveLength(24);
+    expect(narrow[21]).toBe("─".repeat(72));
+    expect(narrow[22]!.startsWith(`~${path.sep}Projects${path.sep}pers${path.sep}mcp`)).toBe(true);
+    expect(narrow[22]).toContain("● laptop · online");
+    expect(narrow[22]!.trimEnd().endsWith("1/1 · ● laptop · online")).toBe(true);
+    expect(narrow[23]).toBe(
+      "jk nav  ⏎ expand  ^o all  ^g edit  / filter  p pause  x kill  q quit"
+    );
+    expect(narrow[23]).not.toContain("…");
+    for (const token of [
+      "jk nav",
+      "⏎ expand",
+      "^o all",
+      "^g edit",
+      "/ filter",
+      "p pause",
+      "x kill",
+      "q quit",
+    ]) {
+      expect(narrow[23]).toContain(token);
+    }
+    for (const line of narrow) expect(visibleWidth(line)).toBeLessThanOrEqual(72);
+  });
+
+  it("truncates workspace before device and status in the row-1 footer", () => {
+    const state = new AuditState();
+    state.applyWsStatus(device());
+    state.workspaceRoots = [
+      path.join(os.homedir(), "Projects", "pers", "mcp", "deeply", "nested", "workspace", "directory"),
+    ];
+    const lines = render(state, 40, 12, false);
+    expect(lines).toHaveLength(12);
+    const statusRow = lines[lines.length - 2]!;
+    expect(statusRow.startsWith("~")).toBe(true);
+    expect(statusRow).toContain("…");
+    expect(statusRow).toContain("● laptop · online");
+    expect(statusRow.trimEnd().endsWith("0/0 · ● laptop · online")).toBe(true);
+    expect(visibleWidth(statusRow)).toBe(40);
+    for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(40);
+  });
+
+  it("drops whole low-priority hints on 50x12 and uses a one-row footer on 30x4", () => {
+    const state = new AuditState();
+    state.applyWsStatus(device());
+    state.applyToolStart(start("1", "read", "a.txt", 1_000));
+    state.applyToolEnd({ callId: "1", status: "ok", durationMs: 1, resultPreview: "ok" });
+    state.applyToolStart(start("2", "grep", "needle", 2_000));
+    state.applyToolEnd({ callId: "2", status: "ok", durationMs: 1, resultPreview: "ok" });
+
+    const ultra = render(state, 50, 12, false);
+    expect(ultra).toHaveLength(12);
+    expect(ultra[9]).toBe("─".repeat(50));
+    expect(ultra[10]).toContain("● laptop · online");
+    expect(ultra[10]!.trimEnd().endsWith("2/2 · ● laptop · online")).toBe(true);
+    expect(ultra[11]).toBe("jk nav · ⏎ expand · ^g edit · / filter · q quit");
+    expect(ultra[11]).not.toContain("…");
+    for (const line of ultra) expect(visibleWidth(line)).toBeLessThanOrEqual(50);
+
+    const short = render(state, 30, 4, false);
+    expect(short).toHaveLength(4);
+    expect(short[3]).toContain("● laptop · online");
+    expect(short[3]!.trimEnd().endsWith("2/2 · ● laptop · online")).toBe(true);
+    expect(short.join("\n")).not.toContain("jk nav");
+    for (const line of short) expect(visibleWidth(line)).toBeLessThanOrEqual(30);
+  });
+
+  it("uses two footer rows from six rows tall and falls back above that", () => {
+    const state = new AuditState();
+    state.applyWsStatus(device());
+
+    const row6 = render(state, 80, 6, false);
+    expect(row6).toHaveLength(6);
+    expect(row6[5]).toContain("jk nav");
+
+    const row5 = render(state, 80, 5, false);
+    expect(row5).toHaveLength(5);
+    expect(row5[4]).toContain("● laptop · online");
+    expect(row5[4]).not.toContain("jk nav");
+  });
+
+  it("indents empty states, aligns filter prompt with match count, and keeps one footer row while filtering", () => {
+    const empty = new AuditState();
+    empty.applyWsStatus(device());
+    let lines = render(empty, 80, 12, false);
+    expect(lines.some((line) => line.startsWith("  Waiting for tool calls..."))).toBe(true);
+    empty.setFilter("zzz");
+    lines = render(empty, 80, 12, false);
+    expect(lines.some((line) => line.startsWith("  (no matching calls)"))).toBe(true);
+
+    const state = new AuditState();
+    state.applyWsStatus(device());
+    for (let index = 0; index < 3; index++) {
+      state.applyToolStart(
+        start(String(index + 1), index === 0 ? "read" : "exec", `call-${index}`, 1_000 + index)
+      );
+      state.applyToolEnd({
+        callId: String(index + 1),
+        status: "ok",
+        durationMs: 1,
+        resultPreview: "ok",
+      });
+    }
+    state.enterFilter();
+    state.appendFilter("read");
+
+    const filtered = render(state, 80, 12, false);
+    expect(filtered).toHaveLength(12);
+    expect(filtered[9]).toBe("─".repeat(80));
+    expect(
+      filtered[10]!.startsWith(`> read${CURSOR_MARKER}${renderFakeCursor(" ")}`)
+    ).toBe(true);
+    expect(filtered[10]!.trimEnd().endsWith("1/3 matches")).toBe(true);
+    expect(filtered[10]).not.toContain("[jk]");
+    expect(filtered[11]).toContain("● laptop · online");
+    expect(filtered[11]!.trimEnd().endsWith("1/3 · ● laptop · online")).toBe(true);
+    for (const line of filtered) expect(visibleWidth(line)).toBeLessThanOrEqual(80);
+
+    const fullscreenFiltering = render(state, 160, 36, false);
+    expect(fullscreenFiltering).toHaveLength(36);
+    expect(fullscreenFiltering[34]!.startsWith("> read")).toBe(true);
+    expect(fullscreenFiltering[34]!.trimEnd().endsWith("1/3 matches")).toBe(true);
+    expect(fullscreenFiltering[35]).toContain("● laptop · online");
+    expect(fullscreenFiltering[35]).not.toContain("[jk] nav");
+  });
+
+  it("steps card horizontal padding down from 2 to 1 below width 90", () => {
+    const state = new AuditState();
+    state.applyToolStart(start("1", "read", "README.md", 1_000));
+    state.applyToolEnd({ callId: "1", status: "ok", durationMs: 2, resultPreview: "ok" });
+
+    const wideRow = render(state, 100, 10, false).find((line) => line.includes("✓ read"))!;
+    expect(wideRow).toBeDefined();
+    expect(wideRow.startsWith("▎  ✓ read")).toBe(true);
+
+    const boundaryRow = render(state, 90, 10, false).find((line) => line.includes("✓ read"))!;
+    expect(boundaryRow!.startsWith("▎  ✓ read")).toBe(true);
+
+    const narrowRow = render(state, 89, 10, false).find((line) => line.includes("✓ read"))!;
+    expect(narrowRow).toBeDefined();
+    expect(narrowRow.startsWith("▎ ✓ read")).toBe(true);
+  });
+
+  it("renders the pager footer with a right-pinned line range and wide keybar", () => {
+    const state = new AuditState();
+    state.applyWsStatus(device());
+    state.workspaceRoots = [path.join(os.homedir(), "Projects", "pers", "mcp")];
+    const output = Array.from({ length: 40 }, (_, index) => `out ${index}`).join("\n");
+    state.applyToolStart(start("1", "exec", "echo many", 1_000, { command: "echo many" }));
+    state.applyToolEnd({ callId: "1", status: "ok", durationMs: 6, resultPreview: "ok", output });
+    state.togglePager();
+
+    const top = render(state, 160, 36, false);
+    expect(top).toHaveLength(36);
+    expect(top[33]).toBe("─".repeat(160));
+    expect(top[34]!.startsWith(`~${path.sep}Projects${path.sep}pers${path.sep}mcp`)).toBe(true);
+    expect(top[34]).toContain("● laptop · online");
+    expect(top[34]!.trimEnd().endsWith("pager · L1-33/42 · ● laptop · online")).toBe(true);
+    expect(top[35]).toBe("[j/k] scroll  [ctrl+d/u] page  [ctrl+g] edit  [esc/z] back");
+    for (const line of top) expect(visibleWidth(line)).toBeLessThanOrEqual(160);
+
+    state.scrollPager(1_000);
+    const bottom = render(state, 160, 36, false);
+    expect(bottom[34]!.trimEnd().endsWith("pager · L10-42/42 · ● laptop · online")).toBe(true);
+  });
+
+  it("keeps output line counts and widths valid across narrow and short sizes", () => {
+    const state = new AuditState();
+    state.applyWsStatus(device());
+    state.workspaceRoots = [path.join(os.homedir(), "Projects", "pers", "mcp", "deep", "path")];
+    const output = Array.from({ length: 12 }, (_, index) => `out ${index} ${"x".repeat(20)}`).join(
+      "\n"
+    );
+    state.applyToolStart(start("1", "exec", "echo hello", 1_000, { command: "echo hello" }));
+    state.applyToolEnd({
+      callId: "1",
+      status: "error",
+      durationMs: 5,
+      resultPreview: "boom",
+      output,
+    });
+    state.applyToolStart(start("2", "read", "README.md", 2_000));
+    state.applyToolEnd({ callId: "2", status: "ok", durationMs: 2, resultPreview: "ok" });
+    state.toggleExpandAll();
+
+    const widths = [1, 2, 3, 5, 10, 20, 30, 50, 67, 68, 72, 78, 89, 90, 104, 105, 140, 160];
+    const heights = [1, 2, 3, 4, 5, 6, 7, 8, 12, 24, 36];
+    const assertValid = (): void => {
+      for (const width of widths) {
+        for (const rows of heights) {
+          const lines = render(state, width, rows, false);
+          expect(lines).toHaveLength(rows);
+          for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(width);
+        }
+      }
+    };
+
+    assertValid();
+    state.enterFilter();
+    state.appendFilter("read");
+    assertValid();
+    state.exitFilter(true);
+    state.togglePager();
+    assertValid();
+  });
+});
+
+describe("AuditState spooling and editor snapshots", () => {
+  it("spools outputs over 16KB to a 0600 file, keeps a bounded preview, and cleans up", () => {
+    const state = new AuditState();
+    const fullOutput = Array.from({ length: 2_500 }, (_, index) => `line ${index}`).join("\n");
+    state.applyToolStart(start("spool-1", "read", "big.txt", 1_000, { path: "big.txt" }));
+    state.applyToolEnd({
+      callId: "spool-1",
+      status: "ok",
+      durationMs: 12,
+      resultPreview: "ok",
+      output: fullOutput,
+    });
+
+    const entry = state.entries[0]!;
+    const outputSpool = entry.outputSpool!;
+    expect(entry.diffSpool).toBeUndefined();
+    expect(outputSpool).toBeDefined();
+    expect(outputSpool.lineCount).toBe(2_500);
+    expect(fs.readFileSync(outputSpool.path, "utf8")).toBe(fullOutput);
+    expect(entry.output!.length).toBeLessThan(fullOutput.length);
+    expect(entry.output!.length).toBeLessThanOrEqual(8 * 1024);
+    expect(fs.statSync(outputSpool.path).mode & 0o777).toBe(0o600);
+    const dir = path.dirname(outputSpool.path);
+    expect(path.basename(dir)).toBe(`shellbri-tui-${process.pid}`);
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+
+    state.toggleExpand();
+    const expanded = render(state, 80, 20, false, 1_100).join("\n");
+    expect(expanded).toContain("more lines (ctrl+g for $EDITOR)");
+
+    const snapshot = formatCallSnapshot(entry);
+    expect(snapshot).toContain("tool: read");
+    expect(snapshot).toContain("status: ok");
+    expect(snapshot).toContain("timestamp: 1970-01-01T00:00:01.000Z");
+    expect(snapshot).toContain("duration: 12ms");
+    expect(snapshot).toContain("callId: spool-1");
+    expect(snapshot).toContain("line 2499");
+    expect(snapshot).toContain('  "path": "big.txt"');
+
+    const snapshotPath = state.writeSnapshotFile(entry.callId, snapshot);
+    expect(fs.statSync(snapshotPath).mode & 0o777).toBe(0o600);
+
+    state.cleanupSpool();
+    expect(fs.existsSync(outputSpool.path)).toBe(false);
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it("spools both a large diff and a large output and restores both in the snapshot", () => {
+    const state = new AuditState();
+    const fullDiff = `--- a.txt\n+++ a.txt\n+${"added\n+".repeat(3_000)}diff-tail`;
+    const fullOutput = `output\n${"out line\n".repeat(2_500)}output-tail`;
+    state.applyToolStart(start("both-1", "edit", "a.txt", 1_000, { path: "a.txt" }));
+    state.applyToolEnd({
+      callId: "both-1",
+      status: "ok",
+      durationMs: 20,
+      resultPreview: "ok",
+      diff: fullDiff,
+      output: fullOutput,
+    });
+
+    const entry = state.entries[0]!;
+    const diffSpool = entry.diffSpool!;
+    const outputSpool = entry.outputSpool!;
+    expect(diffSpool).toBeDefined();
+    expect(outputSpool).toBeDefined();
+    expect(diffSpool.path).not.toBe(outputSpool.path);
+    expect(diffSpool.lineCount).toBeGreaterThan(0);
+    expect(outputSpool.lineCount).toBeGreaterThan(0);
+    expect(entry.diff!.length).toBeLessThan(fullDiff.length);
+    expect(entry.output!.length).toBeLessThan(fullOutput.length);
+    expect(entry.diff!.length).toBeLessThanOrEqual(8 * 1024);
+    expect(entry.output!.length).toBeLessThanOrEqual(8 * 1024);
+
+    // Pager shows the truncated previews plus a hint to open the editor.
+    state.togglePager();
+    state.scrollPager(100_000);
+    const pager = render(state, 100, 30, false, 1_500).join("\n");
+    expect(pager).toContain("more lines (ctrl+g for $EDITOR)");
+    state.togglePager();
+
+    const snapshot = formatCallSnapshot(entry);
+    expect(snapshot).toContain("diff-tail");
+    expect(snapshot).toContain("output-tail");
+    expect(snapshot).toContain('  "path": "a.txt"');
+
+    const dir = path.dirname(diffSpool.path);
+    state.cleanupSpool();
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it("resolves the external editor from VISUAL, then EDITOR, then platform default", () => {
+    expect(resolveEditorCommand({ VISUAL: "code --wait", EDITOR: "nano" } as NodeJS.ProcessEnv)).toBe(
+      "code --wait"
+    );
+    expect(resolveEditorCommand({ EDITOR: "nano" } as NodeJS.ProcessEnv)).toBe("nano");
+    expect(resolveEditorCommand({} as NodeJS.ProcessEnv)).toBe(
+      process.platform === "win32" ? "notepad" : "vi"
+    );
+  });
+
+  it("formats pretty-printed args and reads full diff content from an explicit spool path", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shellbri-snapshot-test-"));
+    try {
+      const spoolPath = path.join(dir, "call-2.diff");
+      const fullDiff = `--- a.ts\n+++ a.ts\n+${"added\n+".repeat(400)}last-diff-line`;
+      fs.writeFileSync(spoolPath, fullDiff);
+      const snapshot = formatCallSnapshot({
+        callId: "2",
+        tool: "edit",
+        summary: "a.ts",
+        args: { path: "a.ts", oldText: "old", newText: "new" },
+        startedAt: 2_000,
+        status: "ok",
+        durationMs: 1_500,
+        diff: "--- a.ts",
+        diffSpool: { path: spoolPath, lineCount: 403 },
+      });
+      expect(snapshot).toContain('  "path": "a.ts"');
+      expect(snapshot).toContain('  "newText": "new"');
+      expect(snapshot).toContain("diff:");
+      expect(snapshot).toContain("last-diff-line");
+      expect(snapshot).toContain("duration: 1.5s");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

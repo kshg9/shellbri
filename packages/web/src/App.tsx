@@ -61,6 +61,21 @@ export default function App() {
               ? "authorize"
               : "overview";
 
+  document.title =
+    path === "/"
+      ? "shellbri · Remote MCP control plane"
+      : path === "/console"
+        ? "Console · shellbri"
+        : path === "/admin" || path === "/admin/invites"
+          ? "Admin · Invite links · shellbri"
+          : path === "/login"
+            ? "Sign in · shellbri"
+            : path === "/device"
+              ? "Verify device · shellbri"
+              : path === "/authorize"
+                ? "Authorize · shellbri"
+                : "Not found · shellbri";
+
   return (
     <Show
       when={!loading()}

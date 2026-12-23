@@ -137,7 +137,7 @@ export default function Consent() {
                       <label class="flex cursor-pointer items-center gap-2 text-[15px] leading-6 text-on-surface">
                         <input
                           type="checkbox"
-                          class="h-4 w-4 accent-[#f5a524]"
+                          class="h-4 w-4 accent-primary"
                           checked={selected().includes(scope)}
                           onChange={() => toggleScope(scope)}
                         />

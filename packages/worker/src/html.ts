@@ -17,7 +17,6 @@ export function escapeHtml(value: string): string {
 
 const STYLES = `
   :root { color-scheme: light dark; }
-  * { box-sizing: border-box; }
   body {
     margin: 0;
     min-height: 100vh;
@@ -34,15 +33,7 @@ const STYLES = `
     body { background: #14171a; color: #e6e8eb; }
     .card { background: #1e2328 !important; border-color: #2f363d !important; }
     .muted { color: #9aa4ae !important; }
-    .button, button { background: #2d5bd7 !important; color: #fff !important; }
-    button.secondary, a.secondary { background: #2a3036 !important; color: #e6e8eb !important; }
-    button.danger { background: #a33a31 !important; }
-    .notice { background: #2a2214 !important; border-color: #5c4a1f !important; }
     .error { background: #3a1d1d !important; border-color: #6b2c2c !important; }
-    code, .code-block { background: #2a3036 !important; }
-    .device { border-color: #2f363d !important; }
-    .badge { background: #2a3036 !important; color: #9aa4ae !important; }
-    .badge.online { background: #1c3a26 !important; color: #5fce8a !important; }
   }
   .card {
     width: 100%;
@@ -52,94 +43,21 @@ const STYLES = `
     border-radius: 12px;
     padding: 32px;
   }
-  .card.wide { max-width: 820px; }
   h1 { font-size: 1.35rem; margin: 0 0 16px; }
-  h2 { font-size: 1rem; margin: 24px 0 8px; }
-  h3 { font-size: 0.98rem; margin: 0 0 4px; }
   p { margin: 0 0 12px; }
   a { color: #2563eb; }
-  .header { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 16px; }
-  .header h1 { margin: 0; }
   .muted { color: #5c6670; font-size: 0.9rem; }
-  .button, button {
-    display: inline-block;
-    width: 100%;
-    padding: 10px 16px;
-    margin: 8px 0 0;
-    border: 0;
-    border-radius: 8px;
-    background: #2563eb;
-    color: #fff;
-    font: inherit;
-    font-weight: 600;
-    text-align: center;
-    text-decoration: none;
-    cursor: pointer;
-  }
-  button.secondary, a.secondary { background: #e9ecf0; color: #1b1f24; }
-  button.danger { background: #c0392b; }
-  button.small, .button.small { width: auto; padding: 6px 12px; font-size: 0.85rem; margin: 0; }
-  .row { display: flex; gap: 12px; }
-  .row > * { flex: 1; }
-  .toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-  .inline-form { display: inline; margin: 0; }
-  .notice, .error {
-    border: 1px solid #e6d9a8;
-    background: #fff9e6;
+  .error {
+    border: 1px solid #e3b5b5;
+    background: #fdeeee;
     border-radius: 8px;
     padding: 12px 14px;
     margin: 0 0 16px;
     font-size: 0.92rem;
   }
-  .error { border-color: #e3b5b5; background: #fdeeee; }
-  code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.88em;
-    background: #eef1f4;
-    padding: 1px 5px;
-    border-radius: 4px;
-  }
-  .code-block {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 0.88rem;
-    background: #eef1f4;
-    padding: 10px 12px;
-    border-radius: 8px;
-    word-break: break-all;
-    margin: 8px 0 16px;
-  }
-  .device-code {
-    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    font-size: 1.8rem;
-    letter-spacing: 0.12em;
-    font-weight: 700;
-    text-align: center;
-    margin: 16px 0;
-  }
-  .device {
-    border: 1px solid #dfe3e8;
-    border-radius: 10px;
-    padding: 14px;
-    margin: 10px 0;
-    display: flex;
-    justify-content: space-between;
-    gap: 12px;
-    align-items: flex-start;
-  }
-  .badge {
-    display: inline-block;
-    font-size: 0.78rem;
-    padding: 2px 8px;
-    border-radius: 999px;
-    background: #e9ecf0;
-    color: #5c6670;
-  }
-  .badge.online { background: #e3f6ea; color: #1b7a3d; }
-  ul { padding-left: 20px; margin: 8px 0 16px; }
-  li { margin: 4px 0; }
 `;
 
-export function page(title: string, body: string, wide = false): string {
+export function page(title: string, body: string): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -149,11 +67,33 @@ export function page(title: string, body: string, wide = false): string {
 <style>${STYLES}</style>
 </head>
 <body>
-<main class="card${wide ? " wide" : ""}">
+<main class="card">
 ${body}
 </main>
 </body>
 </html>`;
+}
+
+export function errorPage(
+  title: string,
+  message: string,
+  status = 400,
+  linkHref?: string,
+  linkLabel?: string
+): Response {
+  const footer =
+    linkHref !== undefined && linkLabel !== undefined
+      ? `<p><a href="${escapeHtml(linkHref)}">${escapeHtml(linkLabel)}</a></p>`
+      : `<p class="muted">Close this tab and start again from your app.</p>`;
+  return htmlResponse(
+    page(
+      title,
+      `<h1>${escapeHtml(title)}</h1>
+       <p class="error">${escapeHtml(message)}</p>
+       ${footer}`
+    ),
+    status
+  );
 }
 
 const SECURITY_HEADERS: Record<string, string> = {

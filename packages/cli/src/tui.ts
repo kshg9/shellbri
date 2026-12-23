@@ -1,7 +1,13 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import {
+  CURSOR_MARKER,
   ProcessTerminal,
   TuiMainScreen,
   matchesKey,
+  renderFakeCursor,
   replaceControlCharacters,
   stripTerminalSequences,
   truncateToWidth,
@@ -19,6 +25,15 @@ import type {
   WsStatus,
   WsStatusEvent,
 } from "./events.js";
+import {
+  TuiSpool,
+  formatCallSnapshot,
+  formatDuration,
+  maybeSpoolEntry,
+  resolveEditorCommand,
+} from "./tui-spool.js";
+
+export { formatCallSnapshot, formatDuration, resolveEditorCommand };
 
 const MIN_ROWS = 6;
 const MAX_ENTRIES = 1_000;
@@ -27,6 +42,9 @@ const SPINNER_INTERVAL_MS = 100;
 const COMMAND_PREVIEW_LINES = 2;
 const DIFF_PREVIEW_LINES = 6;
 const EXPAND_MAX_OUTPUT_LINES = 30;
+const EXPAND_ALL_CARD_MAX_LINES = 5;
+const EXPAND_ALL_SELECTED_MAX_LINES = 9;
+const EXPANDED_ARG_KEYS = ["pattern", "glob", "cwd", "offset", "limit"] as const;
 const CARD_PAD_X = 2;
 
 // Muted RGB card backgrounds inspired by pi's dark.json theme:
@@ -53,6 +71,8 @@ export interface AuditCallEntry {
   resultPreview?: string;
   diff?: string;
   output?: string;
+  diffSpool?: { path: string; lineCount: number };
+  outputSpool?: { path: string; lineCount: number };
 }
 
 export interface RenderOptions {
@@ -117,6 +137,105 @@ function pinRight(left: string, right: string, width: number): string {
   return visibleWidth(combined) <= width ? combined : fitLine(combined, width);
 }
 
+interface FooterHint {
+  wideKey: string;
+  compactKey: string;
+  label: string;
+  priority: number;
+}
+
+const MAIN_FOOTER_HINTS: readonly FooterHint[] = [
+  { wideKey: "[jk]", compactKey: "jk", label: "nav", priority: 90 },
+  { wideKey: "[enter]", compactKey: "⏎", label: "expand", priority: 70 },
+  { wideKey: "[ctrl+o]", compactKey: "^o", label: "all", priority: 30 },
+  { wideKey: "[ctrl+g]", compactKey: "^g", label: "edit", priority: 60 },
+  { wideKey: "[/]", compactKey: "/", label: "filter", priority: 80 },
+  { wideKey: "[p]", compactKey: "p", label: "pause", priority: 40 },
+  { wideKey: "[x]", compactKey: "x", label: "kill", priority: 50 },
+  { wideKey: "[q]", compactKey: "q", label: "quit", priority: 100 },
+];
+
+const PAGER_FOOTER_HINTS: readonly FooterHint[] = [
+  { wideKey: "[j/k]", compactKey: "jk", label: "scroll", priority: 90 },
+  { wideKey: "[ctrl+d/u]", compactKey: "^d/^u", label: "page", priority: 50 },
+  { wideKey: "[ctrl+g]", compactKey: "^g", label: "edit", priority: 60 },
+  { wideKey: "[esc/z]", compactKey: "esc", label: "back", priority: 100 },
+];
+
+const FOOTER_WIDE_MIN_WIDTH = 105;
+
+function joinHintParts(
+  parts: ReadonlyArray<{ key: string; label: string; order: number }>,
+  separator: string,
+  color: boolean
+): string {
+  return parts
+    .map((part) => `${styleFg(part.key, 36, color)}${styleDim(` ${part.label}`, color)}`)
+    .join(styleDim(separator, color));
+}
+
+function hintPlainWidth(
+  parts: ReadonlyArray<{ key: string; label: string; order: number }>,
+  separator: string
+): number {
+  if (parts.length === 0) return 0;
+  const body = parts.reduce((sum, part) => sum + part.key.length + 1 + part.label.length, 0);
+  return body + separator.length * (parts.length - 1);
+}
+
+function footerHintLine(
+  hints: readonly FooterHint[],
+  width: number,
+  color: boolean
+): string {
+  if (width >= FOOTER_WIDE_MIN_WIDTH) {
+    return joinHintParts(
+      hints.map((hint, order) => ({ key: hint.wideKey, label: hint.label, order })),
+      "  ",
+      color
+    );
+  }
+
+  const compact = hints.map((hint, order) => ({
+    key: hint.compactKey,
+    label: hint.label,
+    priority: hint.priority,
+    order,
+  }));
+  if (hintPlainWidth(compact, " · ") <= width) {
+    return joinHintParts(compact, " · ", color);
+  }
+  if (hintPlainWidth(compact, "  ") <= width) {
+    return joinHintParts(compact, "  ", color);
+  }
+
+  // Ultra-narrow: drop lowest-priority whole hints rather than truncating a token.
+  const selected: typeof compact = [];
+  const byPriority = [...compact].sort(
+    (left, right) => right.priority - left.priority || left.order - right.order
+  );
+  for (const item of byPriority) {
+    const candidate = [...selected, item].sort((left, right) => left.order - right.order);
+    if (hintPlainWidth(candidate, " · ") <= width) selected.push(item);
+  }
+  const ordered = selected.sort((left, right) => left.order - right.order);
+  if (ordered.length === 0) return "";
+  return joinHintParts(ordered, " · ", color);
+}
+
+function cardPadX(width: number): number {
+  if (width <= 1) return 0;
+  const preferred = width < 90 ? 1 : CARD_PAD_X;
+  return width - 1 > preferred * 2 + 4 ? preferred : 0;
+}
+
+export function statusColorCode(status: string): number {
+  if (status === "online") return 32;
+  if (status === "offline") return 31;
+  if (status === "reconnecting" || status === "paused" || status === "connecting") return 33;
+  return 33;
+}
+
 function sanitizeInline(text: string): string {
   const stripped = replaceControlCharacters(stripTerminalSequences(text));
   return stripped.replace(/\s+/g, " ").trim();
@@ -145,23 +264,6 @@ function formatClock(ms: number): string {
   const date = new Date(ms);
   const pad = (value: number): string => String(value).padStart(2, "0");
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
-export function formatDuration(ms: number): string {
-  const value = Math.max(0, ms);
-  if (value < 1_000) return `${Math.round(value)}ms`;
-  if (value < 60_000) return `${(value / 1_000).toFixed(1)}s`;
-  return `${Math.floor(value / 60_000)}m${Math.round((value % 60_000) / 1_000)}s`;
-}
-
-function argsJson(args: Record<string, unknown>): string {
-  let json: string;
-  try {
-    json = JSON.stringify(args) ?? "{}";
-  } catch {
-    json = "{}";
-  }
-  return json.length > 8_000 ? `${json.slice(0, 8_000)}…` : json;
 }
 
 function colorDiffLine(line: string, color: boolean): string {
@@ -214,13 +316,17 @@ function lineBudget(maxLines: number): number {
   return Number.isFinite(maxLines) ? Math.max(1, Math.floor(maxLines)) : Number.MAX_SAFE_INTEGER;
 }
 
+function moreLinesHint(remaining: number, color: boolean): string {
+  return styleDim(`… ${remaining} more lines (ctrl+g for $EDITOR)`, color);
+}
+
 function truncateLines(lines: string[], maxLines: number, color: boolean): string[] {
   if (!Number.isFinite(maxLines) || lines.length <= maxLines) return lines;
   if (maxLines <= 1) return lines.slice(0, Math.max(0, maxLines));
   const keep = maxLines - 1;
   return [
     ...lines.slice(0, keep),
-    styleDim(`… ${lines.length - keep} more lines`, color),
+    moreLinesHint(lines.length - keep, color),
   ];
 }
 
@@ -228,15 +334,63 @@ function limitedSourceLines(
   source: string[],
   maxLines: number,
   color: boolean,
-  isDiff: boolean
+  isDiff: boolean,
+  totalLines = source.length
 ): string[] {
   if (maxLines <= 0 || source.length === 0) return [];
   const render = (line: string): string => (isDiff ? colorDiffLine(line, color) : line);
-  if (source.length <= maxLines) return source.map(render);
+  if (source.length <= maxLines && totalLines <= source.length) return source.map(render);
   const keep = Math.max(0, maxLines - 1);
-  const out = source.slice(0, keep).map(render);
-  out.push(styleDim(`… ${source.length - keep} more lines`, color));
-  return out;
+  const visible = source.slice(0, keep).map(render);
+  const remaining = Math.max(0, totalLines - visible.length);
+  if (remaining > 0) visible.push(moreLinesHint(remaining, color));
+  return visible;
+}
+
+function expandedArgsText(entry: AuditCallEntry): string | undefined {
+  if (isCommandTool(entry.tool)) return undefined;
+  const parts: string[] = [];
+  for (const key of EXPANDED_ARG_KEYS) {
+    const value = entry.args[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value === "string" && value.trim().length === 0) continue;
+    let rendered: string;
+    if (typeof value === "string") rendered = value;
+    else if (typeof value === "number" || typeof value === "boolean") rendered = String(value);
+    else {
+      try {
+        rendered = JSON.stringify(value) ?? "";
+      } catch {
+        rendered = "";
+      }
+    }
+    const clean = sanitizeInline(rendered);
+    if (clean.length > 0) parts.push(`${key}=${clean}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : undefined;
+}
+
+export function formatWorkspaceForFooter(
+  roots: readonly string[],
+  home: string | undefined = os.homedir()
+): string {
+  const first = roots[0];
+  if (first === undefined) return "";
+  const clean = sanitizeInline(first);
+  if (clean.length === 0) return "";
+  let label = clean;
+  if (home && path.isAbsolute(clean)) {
+    const resolvedWs = path.resolve(clean);
+    const resolvedHome = path.resolve(home);
+    const rel = path.relative(resolvedHome, resolvedWs);
+    const insideHome =
+      rel === "" ||
+      (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+    if (insideHome) {
+      label = rel === "" ? "~" : `~${path.sep}${rel}`;
+    }
+  }
+  return roots.length > 1 ? `${label} (+${roots.length - 1})` : label;
 }
 
 function paintCardLine(
@@ -248,7 +402,7 @@ function paintCardLine(
 ): string {
   if (width <= 1) return fitLine(line, width);
   const contentWidth = width - 1;
-  const padX = contentWidth > CARD_PAD_X * 2 + 4 ? CARD_PAD_X : 0;
+  const padX = cardPadX(width);
   const innerWidth = Math.max(1, contentWidth - padX * 2);
   const fitted = fitLine(line, innerWidth);
   const innerPadded = padToWidth(fitted, innerWidth);
@@ -266,20 +420,19 @@ export class AuditState {
   paused = false;
   wsStatus: WsStatus = "connecting";
   deviceName = "";
+  workspaceRoots: readonly string[] = [];
   expandedId: string | null = null;
+  expandAll = false;
   pagerOpen = false;
 
   private selectedId: string | null = null;
   private following = true;
   private pagerCallId: string | null = null;
   private pagerScroll = 0;
+  private readonly spool = new TuiSpool();
 
   get isFollowing(): boolean {
     return this.following;
-  }
-
-  get inspectorOpen(): boolean {
-    return this.expandedId !== null;
   }
 
   applyToolStart(event: ToolStartEvent): void {
@@ -315,8 +468,23 @@ export class AuditState {
       entry.resultPreview = event.resultPreview;
       if (event.diff !== undefined) entry.diff = event.diff;
       if (event.output !== undefined) entry.output = event.output;
+      this.maybeSpool(entry);
     }
     this.reconcile();
+  }
+
+  private maybeSpool(entry: AuditCallEntry): void {
+    maybeSpoolEntry(entry, this.spool);
+  }
+
+  /** Write a snapshot for ctrl+g; the caller removes the file after the editor exits. */
+  writeSnapshotFile(callId: string, content: string): string {
+    return this.spool.writeSnapshot(callId, content);
+  }
+
+  /** Remove the per-run temp directory and any spool/snapshot files. */
+  cleanupSpool(): void {
+    this.spool.cleanup();
   }
 
   applyWsStatus(event: WsStatusEvent): void {
@@ -381,6 +549,9 @@ export class AuditState {
   }
 
   moveSelection(delta: number): void {
+    if (!this.expandAll && this.expandedId !== null) {
+      this.expandedId = null;
+    }
     const list = this.filtered();
     if (list.length === 0) {
       this.selectedId = null;
@@ -439,9 +610,18 @@ export class AuditState {
     this.expandedId = this.expandedId === entry.callId ? null : entry.callId;
   }
 
-  /** Backwards-compatible alias for the old inspector toggle. */
-  toggleInspector(): void {
-    this.toggleExpand();
+  /** Global ctrl+o expansion toggle for all visible cards. */
+  toggleExpandAll(): void {
+    this.expandAll = !this.expandAll;
+    if (!this.expandAll) this.expandedId = null;
+  }
+
+  /** Entry to inspect in $EDITOR, including the pager's open call. */
+  inspectionEntry(): AuditCallEntry | undefined {
+    if (this.pagerOpen && this.pagerCallId !== null) {
+      return this.entries.find((entry) => entry.callId === this.pagerCallId);
+    }
+    return this.selected();
   }
 
   collapseExpanded(): void {
@@ -473,7 +653,10 @@ export class AuditState {
 
   renderLines(width: number, options: RenderOptions = {}): string[] {
     const safeWidth = Math.max(1, width);
-    const rows = Math.max(MIN_ROWS, options.rows ?? MIN_ROWS);
+    const requestedRows = options.rows ?? MIN_ROWS;
+    const rows = Number.isFinite(requestedRows)
+      ? Math.max(1, Math.floor(requestedRows))
+      : MIN_ROWS;
     const color = options.color ?? true;
     const now = options.now ?? Date.now();
 
@@ -487,33 +670,142 @@ export class AuditState {
 
     const list = this.filtered();
     const total = this.entries.length;
-    const filterRows = this.filterMode ? 1 : 0;
-    const contentRows = Math.max(1, rows - 1 - filterRows);
-    const streamLines = this.renderStream(
-      list,
-      this.selected(),
+    const twoRowFooter = !this.filterMode && rows >= 6;
+    const footerLines = this.mainFooterLines(
+      list.length,
+      total,
       safeWidth,
-      contentRows,
       color,
-      now
+      twoRowFooter
     );
+    let remainingRows = rows - footerLines.length;
+    const filterRows = this.filterMode && remainingRows >= 1 ? 1 : 0;
+    remainingRows -= filterRows;
+    const separatorRows = remainingRows >= 2 ? 1 : 0;
+    const contentRows = Math.max(0, remainingRows - separatorRows);
     const out: string[] = [];
-    for (let index = 0; index < contentRows; index++) {
-      out.push(streamLines[index] ?? " ".repeat(safeWidth));
+    if (contentRows > 0) {
+      const streamLines = this.renderStream(
+        list,
+        this.selected(),
+        safeWidth,
+        contentRows,
+        color,
+        now
+      );
+      for (let index = 0; index < contentRows; index++) {
+        out.push(streamLines[index] ?? " ".repeat(safeWidth));
+      }
     }
-    if (this.filterMode) {
-      const prompt = `${styleFg(">", 36, color)} ${sanitizeInline(this.filter)}▌`;
-      out.push(fitLine(prompt, safeWidth));
+    if (separatorRows === 1) {
+      out.push(this.separatorLine(rows, safeWidth, color));
     }
-    const footer = styleDim(this.footerText(list.length, total), color);
-    out.push(fitLine(footer, safeWidth));
-    return out;
+    if (filterRows === 1) {
+      out.push(this.filterPromptLine(list.length, total, safeWidth, color));
+    }
+    for (const line of footerLines) {
+      out.push(line);
+    }
+    return out.slice(-rows);
   }
 
-  private footerText(shown: number, total: number): string {
+  private separatorLine(rows: number, width: number, color: boolean): string {
+    if (rows >= 8) return styleDim("─".repeat(width), color);
+    return "";
+  }
+
+  private filterPromptLine(
+    shown: number,
+    total: number,
+    width: number,
+    color: boolean
+  ): string {
+    if (width < 3) {
+      const marker = styleFg(">", 36, color);
+      return visibleWidth(marker) <= width ? marker : "";
+    }
+    const query = sanitizeInline(this.filter);
+    const cursor = `${CURSOR_MARKER}${renderFakeCursor(" ")}`;
+    const matchText = `${shown}/${total} matches`;
+    const matchWidth = visibleWidth(matchText);
+    const showMatches = matchWidth + 4 <= width;
+    const maxLeft = showMatches ? Math.max(0, width - matchWidth - 1) : width;
+    const queryWidth = Math.max(0, maxLeft - 3);
+    const fittedQuery = truncateToWidth(query, queryWidth, "…", false);
+    const left = `${styleFg(">", 36, color)} ${fittedQuery}${cursor}`;
+    if (!showMatches) return left;
+    const right = styleDim(matchText, color);
+    const gap = Math.max(1, width - visibleWidth(left) - matchWidth);
+    const combined = `${left}${" ".repeat(gap)}${right}`;
+    return visibleWidth(combined) <= width ? combined : left;
+  }
+
+  private footerStatusRow(
+    details: readonly { text: string; priority: number }[],
+    width: number,
+    color: boolean
+  ): string {
     const status = this.paused ? "paused" : this.wsStatus;
     const device = sanitizeInline(this.deviceName) || "device";
-    return `${shown}/${total} · ${device} · ${status} · [↑↓/jk] nav [enter] expand [/] filter [p] pause [x] kill [q] quit`;
+    const workspace = formatWorkspaceForFooter(this.workspaceRoots);
+    const code = statusColorCode(status);
+    const sep = styleDim(" · ", color);
+    const statusSegment = `${styleFg("●", code, color)} ${styleDim(device, color)}${sep}${styleFg(status, code, color)}`;
+
+    // Keep the device/status cluster pinned to the right edge; include as many
+    // optional detail groups as fit, dropping whole low-priority groups first.
+    const indexed = details.map((detail, order) => ({ ...detail, order }));
+    const withStatus = (parts: typeof indexed): string =>
+      parts
+        .map((part) => part.text)
+        .concat(statusSegment)
+        .join(sep);
+    let selected: typeof indexed = [];
+    if (indexed.length > 0 && visibleWidth(withStatus(indexed)) <= width) {
+      selected = indexed;
+    } else {
+      const byPriority = [...indexed].sort(
+        (left, right) => right.priority - left.priority || left.order - right.order
+      );
+      for (const detail of byPriority) {
+        const candidate = [...selected, detail].sort((left, right) => left.order - right.order);
+        if (visibleWidth(withStatus(candidate)) <= width) selected = candidate;
+      }
+    }
+    const right = selected.length > 0 ? withStatus(selected) : statusSegment;
+
+    const rightWidth = visibleWidth(right);
+    if (rightWidth >= width) return fitLine(right, width);
+    const maxLeft = Math.max(0, width - rightWidth - 1);
+    const left =
+      workspace.length > 0
+        ? styleDim(truncateToWidth(workspace, maxLeft, "…", false), color)
+        : "";
+    return pinRight(left, right, width);
+  }
+
+  private mainFooterLines(
+    shown: number,
+    total: number,
+    width: number,
+    color: boolean,
+    twoRow: boolean
+  ): string[] {
+    const errors = this.entries.filter(
+      (entry) => entry.status === "error" || entry.status === "blocked"
+    ).length;
+    const details: Array<{ text: string; priority: number }> = [
+      { text: styleDim(`${shown}/${total}`, color), priority: 70 },
+    ];
+    if (errors > 0) {
+      details.push({ text: styleFg(`${errors} err`, 31, color), priority: 90 });
+    }
+    if (this.expandAll) {
+      details.push({ text: styleFg("expanded", 36, color), priority: 40 });
+    }
+    const statusRow = this.footerStatusRow(details, width, color);
+    if (!twoRow) return [statusRow];
+    return [statusRow, footerHintLine(MAIN_FOOTER_HINTS, width, color)];
   }
 
   private renderPager(
@@ -524,22 +816,30 @@ export class AuditState {
     now: number
   ): string[] {
     const content = this.buildPagerLines(entry, width, color, now);
-    const bodyRows = Math.max(1, rows - 1);
-    const maxScroll = Math.max(0, content.length - bodyRows);
+    const twoRow = rows >= 6;
+    const footerCount = twoRow ? 2 : 1;
+    const remainingRows = Math.max(0, rows - footerCount);
+    const separatorRows = remainingRows >= 2 ? 1 : 0;
+    const bodyRows = Math.max(0, remainingRows - separatorRows);
+    const maxScroll = Math.max(0, content.length - Math.max(1, bodyRows));
     const scroll = Math.max(0, Math.min(maxScroll, this.pagerScroll));
     this.pagerScroll = scroll;
+
+    const startLine = content.length === 0 ? 0 : scroll + 1;
+    const endLine = Math.min(content.length, scroll + bodyRows);
+    const pagerDetail = `${styleDim("pager", color)}${styleDim(" · ", color)}${styleDim(`L${startLine}-${endLine}/${content.length}`, color)}`;
+    const footerLines = [
+      this.footerStatusRow([{ text: pagerDetail, priority: 100 }], width, color),
+    ];
+    if (twoRow) footerLines.push(footerHintLine(PAGER_FOOTER_HINTS, width, color));
+
     const out: string[] = [];
     for (let index = 0; index < bodyRows; index++) {
       out.push(fitLine(content[scroll + index] ?? "", width));
     }
-    const status = this.paused ? "paused" : this.wsStatus;
-    const device = sanitizeInline(this.deviceName) || "device";
-    const footer = styleDim(
-      `${device} · ${status} · [j/k] scroll [ctrl+d/u] page [esc/z] back`,
-      color
-    );
-    out.push(fitLine(footer, width));
-    return out;
+    if (separatorRows === 1) out.push(this.separatorLine(rows, width, color));
+    for (const line of footerLines) out.push(line);
+    return out.slice(-rows);
   }
 
   private renderStream(
@@ -553,24 +853,42 @@ export class AuditState {
     if (list.length === 0) {
       const message =
         this.filter.trim().length > 0 ? "(no matching calls)" : "Waiting for tool calls...";
-      return [fitLine(styleDim(message, color), width)];
+      return [fitLine(styleDim(`  ${message}`, color), width)];
     }
 
     const contentWidth =
-      width <= 1 ? width : Math.max(1, width - 1 - (width - 1 > CARD_PAD_X * 2 + 4 ? CARD_PAD_X * 2 : 0));
+      width <= 1 ? width : Math.max(1, width - 1 - cardPadX(width) * 2);
+    const selectedIndex =
+      selectedEntry !== undefined
+        ? Math.max(0, list.findIndex((entry) => entry.callId === selectedEntry.callId))
+        : list.length - 1;
     const cache = new Map<number, string[]>();
     const linesFor = (index: number): string[] => {
       let lines = cache.get(index);
       if (lines === undefined) {
         const entry = list[index]!;
-        const expanded = entry.callId === this.expandedId;
+        const expanded = this.expandAll || entry.callId === this.expandedId;
+        let maxLines = Number.POSITIVE_INFINITY;
+        if (expanded) {
+          const viewportCap = Math.max(1, contentRows - 2);
+          if (this.expandAll && entry.callId !== this.expandedId) {
+            maxLines = Math.min(
+              index === selectedIndex
+                ? EXPAND_ALL_SELECTED_MAX_LINES
+                : EXPAND_ALL_CARD_MAX_LINES,
+              viewportCap
+            );
+          } else {
+            maxLines = viewportCap;
+          }
+        }
         const inner = this.buildCardLines(
           entry,
           contentWidth,
           color,
           now,
           expanded,
-          expanded ? Math.max(1, contentRows - 2) : Number.POSITIVE_INFINITY
+          maxLines
         );
         // Pi-style padded rectangle block: top and bottom breathing room inside the tint.
         lines = ["", ...inner, ""];
@@ -578,10 +896,6 @@ export class AuditState {
       }
       return lines;
     };
-    const selectedIndex =
-      selectedEntry !== undefined
-        ? Math.max(0, list.findIndex((entry) => entry.callId === selectedEntry.callId))
-        : list.length - 1;
     const paint = (index: number, out: string[]): void => {
       const entry = list[index]!;
       const selected = selectedEntry !== undefined && entry.callId === selectedEntry.callId;
@@ -708,6 +1022,16 @@ export class AuditState {
     return [];
   }
 
+  private sourceLineCount(entry: AuditCallEntry, isDiff: boolean, source: string[]): number {
+    if (isDiff) return entry.diffSpool?.lineCount ?? source.length;
+    return entry.outputSpool?.lineCount ?? source.length;
+  }
+
+  private expandedArgsLine(entry: AuditCallEntry, color: boolean): string | undefined {
+    const args = expandedArgsText(entry);
+    return args === undefined ? undefined : styleDim(`  ${args}`, color);
+  }
+
   private errorPreviewLine(entry: AuditCallEntry, color: boolean): string | undefined {
     if (entry.status !== "error") return undefined;
     const preview = sanitizeInline(entry.resultPreview ?? "");
@@ -761,12 +1085,22 @@ export class AuditState {
     const lines = [pinRight(left, badge, width)];
     if (!expanded) return lines;
     const budget = lineBudget(maxLines);
+    const argsLine = this.expandedArgsLine(entry, color);
+    if (argsLine !== undefined && lines.length < budget) lines.push(argsLine);
     const remaining = Math.max(0, budget - lines.length);
     const cap = Math.min(remaining, EXPAND_MAX_OUTPUT_LINES);
     if (cap > 0) {
       const source = this.entryOutputSource(entry);
       if (source.length > 0) {
-        lines.push(...limitedSourceLines(source, cap, color, false));
+        lines.push(
+          ...limitedSourceLines(
+            source,
+            cap,
+            color,
+            false,
+            this.sourceLineCount(entry, false, source)
+          )
+        );
       }
     }
     return lines;
@@ -792,7 +1126,15 @@ export class AuditState {
 
     if (!expanded) {
       if (diffLines.length > 0) {
-        lines.push(...limitedSourceLines(diffLines, DIFF_PREVIEW_LINES, color, true));
+        lines.push(
+          ...limitedSourceLines(
+            diffLines,
+            DIFF_PREVIEW_LINES,
+            color,
+            true,
+            this.sourceLineCount(entry, true, diffLines)
+          )
+        );
       } else {
         const preview = this.errorPreviewLine(entry, color);
         if (preview !== undefined) lines.push(preview);
@@ -801,15 +1143,33 @@ export class AuditState {
     }
 
     const budget = lineBudget(maxLines);
+    const argsLine = this.expandedArgsLine(entry, color);
+    if (argsLine !== undefined && lines.length < budget) lines.push(argsLine);
     const remaining = Math.max(0, budget - lines.length);
     const cap = Math.min(remaining, EXPAND_MAX_OUTPUT_LINES);
     if (cap <= 0) return lines;
     if (diffLines.length > 0) {
-      lines.push(...limitedSourceLines(diffLines, cap, color, true));
+      lines.push(
+        ...limitedSourceLines(
+          diffLines,
+          cap,
+          color,
+          true,
+          this.sourceLineCount(entry, true, diffLines)
+        )
+      );
     } else {
       const source = this.entryOutputSource(entry);
       if (source.length > 0) {
-        lines.push(...limitedSourceLines(source, cap, color, false));
+        lines.push(
+          ...limitedSourceLines(
+            source,
+            cap,
+            color,
+            false,
+            this.sourceLineCount(entry, false, source)
+          )
+        );
       } else {
         const preview = this.errorPreviewLine(entry, color);
         if (preview !== undefined) lines.push(preview);
@@ -853,7 +1213,15 @@ export class AuditState {
       if (remaining > 0) {
         const source = this.entryOutputSource(entry);
         if (source.length > 0) {
-          lines.push(...limitedSourceLines(source, remaining, color, false));
+          lines.push(
+            ...limitedSourceLines(
+              source,
+              remaining,
+              color,
+              false,
+              this.sourceLineCount(entry, false, source)
+            )
+          );
         }
       }
     }
@@ -877,11 +1245,17 @@ export class AuditState {
       lines.push(...this.commandLines(entry, width, color, ""));
     }
     if (entry.diff !== undefined && entry.diff.length > 0) {
-      for (const line of sanitizeLines(entry.diff)) {
+      const diffLines = sanitizeLines(entry.diff);
+      for (const line of diffLines) {
         lines.push(colorDiffLine(line, color));
       }
+      const remaining = this.sourceLineCount(entry, true, diffLines) - diffLines.length;
+      if (remaining > 0) lines.push(moreLinesHint(remaining, color));
     } else {
-      lines.push(...this.entryOutputSource(entry));
+      const source = this.entryOutputSource(entry);
+      lines.push(...source);
+      const remaining = this.sourceLineCount(entry, false, source) - source.length;
+      if (remaining > 0) lines.push(moreLinesHint(remaining, color));
     }
     return lines;
   }
@@ -890,6 +1264,7 @@ export class AuditState {
 export interface AuditTuiOptions {
   events: DaemonEventBus;
   deviceName?: string;
+  workspaceRoots?: readonly string[];
   color?: boolean;
   onTogglePause: () => void;
   onKillCall: (callId: string) => void;
@@ -904,6 +1279,7 @@ export interface AuditComponentHandlers {
   onTogglePause: () => void;
   onKillCall: (callId: string) => void;
   onQuit: () => void;
+  onOpenEditor?: () => void;
 }
 
 function filterInputText(data: string): string {
@@ -931,6 +1307,10 @@ export class AuditComponent implements Component {
     const { state } = this.handlers;
     if (matchesKey(data, "ctrl+c")) {
       this.handlers.onQuit();
+      return;
+    }
+    if (!state.filterMode && matchesKey(data, "ctrl+g")) {
+      this.handlers.onOpenEditor?.();
       return;
     }
 
@@ -1025,6 +1405,11 @@ export class AuditComponent implements Component {
       this.handlers.onChange();
       return;
     }
+    if (matchesKey(data, "ctrl+o")) {
+      state.toggleExpandAll();
+      this.handlers.onChange();
+      return;
+    }
     if (matchesKey(data, "enter")) {
       state.toggleExpand();
       this.handlers.onChange();
@@ -1066,20 +1451,27 @@ export class AuditTui {
   private spinnerTimer: NodeJS.Timeout | null = null;
   private started = false;
   private stopped = false;
+  private editorOpen = false;
 
   constructor(private readonly options: AuditTuiOptions) {
     if (options.deviceName !== undefined) this.state.deviceName = options.deviceName;
+    if (options.workspaceRoots !== undefined) {
+      this.state.workspaceRoots = [...options.workspaceRoots];
+    }
     const terminal = new ProcessTerminal();
     this.tui = new TuiMainScreen(terminal);
-    this.tui.setClearOnShrink(false);
+    this.tui.setClearOnShrink(true);
     this.component = new AuditComponent({
       state: this.state,
-      rows: () => Math.max(MIN_ROWS, Math.max(1, terminal.rows - 1)),
+      rows: () => Math.max(1, terminal.rows),
       color: () => options.color ?? true,
       onChange: () => this.requestRender(),
       onTogglePause: () => options.onTogglePause(),
       onKillCall: (callId) => options.onKillCall(callId),
       onQuit: () => this.quit(),
+      onOpenEditor: () => {
+        void this.openEditor();
+      },
     });
     this.tui.addChild(this.component);
     this.tui.setFocus(this.component);
@@ -1128,12 +1520,61 @@ export class AuditTui {
       this.spinnerTimer = null;
     }
     for (const unsubscribe of this.unsubscribers.splice(0)) unsubscribe();
-    if (this.started) this.tui.stop();
+    if (this.started && !this.editorOpen) this.tui.stop();
+    this.state.cleanupSpool();
   }
 
   private requestRender(): void {
-    if (this.stopped) return;
+    if (this.stopped || this.editorOpen) return;
     this.tui.requestRender();
+  }
+
+  private async openEditor(): Promise<void> {
+    if (this.editorOpen || this.stopped) return;
+    const entry = this.state.inspectionEntry();
+    if (entry === undefined) return;
+    this.editorOpen = true;
+    let snapshotPath: string;
+    try {
+      const snapshot = formatCallSnapshot(entry);
+      snapshotPath = this.state.writeSnapshotFile(entry.callId, snapshot);
+    } catch {
+      this.editorOpen = false;
+      return;
+    }
+
+    this.tui.stop();
+    const command = resolveEditorCommand();
+    const parts = command.split(" ").filter((part) => part.length > 0);
+    const editor = parts[0] ?? (process.platform === "win32" ? "notepad" : "vi");
+    const editorArgs = parts.slice(1);
+
+    let finished = false;
+    const finish = (): void => {
+      if (finished) return;
+      finished = true;
+      try {
+        fs.rmSync(snapshotPath, { force: true });
+      } catch {
+        // Snapshot cleanup is best effort.
+      }
+      this.editorOpen = false;
+      if (!this.stopped && this.started) {
+        this.tui.start();
+        this.tui.requestRender(true);
+      }
+    };
+
+    try {
+      const child = spawn(editor, [...editorArgs, snapshotPath], {
+        stdio: "inherit",
+        shell: process.platform === "win32",
+      });
+      child.once("error", finish);
+      child.once("close", finish);
+    } catch {
+      finish();
+    }
   }
 
   private syncSpinner(): void {

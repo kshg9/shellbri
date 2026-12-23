@@ -129,12 +129,11 @@ export default function AdminInvites() {
 
   return (
     <div class="flex flex-col gap-8">
-      <div class="flex flex-col gap-2">
-        <PageHeader eyebrow="Admin · Access Control" title="Invite links" />
-        <p class="max-w-prose text-pretty text-sm leading-6 text-on-surface-variant">
-          Generate single-use or time-limited invite links for friends to join this hosted instance.
-        </p>
-      </div>
+      <PageHeader
+        eyebrow="Admin · Access Control"
+        title="Invite links"
+        description="Generate single-use or time-limited invite links for friends to join this hosted instance."
+      />
 
       <Show
         when={data()}
@@ -159,12 +158,12 @@ export default function AdminInvites() {
 
             <form onSubmit={(e) => void handleCreate(e)}>
               <Card>
-                <div class="flex items-center justify-between gap-4">
+                <CardHeader>
                   <CardTitle>Create invite link</CardTitle>
                   <span class="font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline">
                     GitHub OAuth gate
                   </span>
-                </div>
+                </CardHeader>
 
                 <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
                   <label class="flex flex-col gap-1.5">
@@ -172,7 +171,7 @@ export default function AdminInvites() {
                     <input
                       type="text"
                       maxLength={120}
-                      placeholder="e.g. Alex — Laptop"
+                      placeholder="e.g. Alex · Laptop"
                       value={label()}
                       onInput={(e) => setLabel(e.currentTarget.value)}
                       class="w-full rounded border border-outline-variant bg-surface-lowest px-3 py-2 font-body text-sm text-on-surface placeholder:text-outline focus:border-on-surface focus:outline-none"
@@ -222,12 +221,12 @@ export default function AdminInvites() {
             </form>
 
             <Card>
-              <header class="flex items-center justify-between gap-4">
+              <CardHeader>
                 <CardTitle>Issued links</CardTitle>
                 <span class="font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline tabular-nums">
                   {activeCount()} active · {redeemedCount()} redeemed
                 </span>
-              </header>
+              </CardHeader>
 
               <Show
                 when={current().invites.length > 0}
@@ -248,7 +247,7 @@ export default function AdminInvites() {
                           <div class="flex min-w-0 flex-col gap-1">
                             <div class="flex flex-wrap items-center gap-2">
                               <span
-                                class={`font-body text-[17px] font-medium leading-6 ${
+                                class={`font-body text-[16px] font-medium leading-6 ${
                                   isActive() ? "text-on-surface" : "text-on-surface-variant"
                                 }`}
                               >
@@ -295,7 +294,10 @@ export default function AdminInvites() {
                                 size="md"
                                 onClick={() => void copyUrl(invite, current().origin)}
                               >
-                                <Icon name="copy" class="h-4 w-4" />
+                                <Icon
+                                  name={copiedId() === invite.id ? "check" : "copy"}
+                                  class="h-4 w-4"
+                                />
                                 {copiedId() === invite.id ? "Copied" : "Copy"}
                               </Button>
                             </Show>
@@ -318,13 +320,11 @@ export default function AdminInvites() {
 
             <Card>
               <CardHeader>
-                <div class="flex items-center justify-between gap-4">
-                  <CardTitle>Registered users</CardTitle>
-                  <span class="font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline tabular-nums">
-                    {current().users.length}
-                    {current().maxUsers ? ` / ${current().maxUsers}` : ""} users
-                  </span>
-                </div>
+                <CardTitle>Registered users</CardTitle>
+                <span class="font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline tabular-nums">
+                  {current().users.length}
+                  {current().maxUsers ? ` / ${current().maxUsers}` : ""} users
+                </span>
               </CardHeader>
 
               <div class="divide-y divide-outline-variant rounded border border-outline-variant bg-surface-lowest">
@@ -358,7 +358,7 @@ export default function AdminInvites() {
                             disabled={busyId() === `user:${u.id}`}
                             onClick={() => void handleRevokeUser(u.id, u.login)}
                           >
-                            Revoke access
+                            Remove access
                           </Button>
                         </Show>
                       </div>

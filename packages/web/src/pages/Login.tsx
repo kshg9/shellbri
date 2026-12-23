@@ -40,7 +40,7 @@ export default function Login(props: { session: SessionInfo | null }) {
 
         <Show when={invite && !error}>
           <Alert tone="info">
-            Invite link detected. Sign in below to activate your account (this link can only be used once).
+            Invite link detected. Sign in below to activate your account (invite access will be applied when you sign in).
           </Alert>
         </Show>
 

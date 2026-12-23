@@ -3,7 +3,7 @@ import {
   CimdFetchError,
   authorizationErrorRedirect,
 } from "@cloudflare/workers-oauth-provider";
-import { escapeHtml, htmlResponse, page, redirectResponse } from "./html";
+import { errorPage, redirectResponse } from "./html";
 import { finishConsoleLogin, isConsoleLoginCallback } from "./login";
 import {
   UpstreamAuthError,
@@ -75,7 +75,7 @@ export async function providerCallback(
       ),
     });
     if (!result.ok) {
-      return authFailurePage("Invite required", result.error, 403);
+      return errorPage("Invite required", result.error, 403);
     }
     const user = result.user;
     const sessionToken = await createSession(env.DB, user.id);
@@ -93,7 +93,7 @@ export async function providerCallback(
     return new Response(null, { status: 302, headers });
   } catch (error) {
     if (error instanceof UpstreamAuthError) {
-      return authFailurePage("Sign-in failed", error.message);
+      return errorPage("Sign-in failed", error.message);
     }
     return renderAuthError(error);
   }
@@ -114,26 +114,14 @@ function renderAuthError(error: unknown): Response {
     if (error.redirectTo) {
       return redirectResponse(error.redirectTo);
     }
-    return authFailurePage("Authorization error", error.description);
+    return errorPage("Authorization error", error.description);
   }
   if (error instanceof CimdFetchError) {
     console.warn("Client metadata fetch failed", error.metadataUrl, error.detail);
-    return authFailurePage(
+    return errorPage(
       "Authorization error",
       "This app could not be verified. Try starting again from your app."
     );
   }
   throw error;
-}
-
-function authFailurePage(title: string, message: string, status = 400): Response {
-  return htmlResponse(
-    page(
-      title,
-      `<h1>${escapeHtml(title)}</h1>
-       <p class="error">${escapeHtml(message)}</p>
-       <p class="muted">Close this tab and start again from your app.</p>`
-    ),
-    status
-  );
 }

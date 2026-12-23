@@ -3,6 +3,7 @@ import { Show, type JSX } from "solid-js";
 export default function PageHeader(props: {
   eyebrow?: string | undefined;
   title: string;
+  description?: string | undefined;
   actions?: JSX.Element | undefined;
 }) {
   return (
@@ -16,6 +17,11 @@ export default function PageHeader(props: {
         <h1 class="font-display text-[32px] font-medium leading-10 tracking-[-0.5px] text-on-surface md:text-[44px] md:leading-[50px] md:tracking-[-0.8px]">
           {props.title}
         </h1>
+        <Show when={props.description}>
+          <p class="mt-1 max-w-prose text-pretty text-sm leading-6 text-on-surface-variant">
+            {props.description}
+          </p>
+        </Show>
       </div>
       <Show when={props.actions}>{props.actions}</Show>
     </section>

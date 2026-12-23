@@ -5,13 +5,9 @@ export type IconName =
   | "terminal"
   | "github"
   | "google"
-  | "monitor"
   | "alert"
   | "info"
-  | "arrow-right"
-  | "external"
-  | "logout"
-  | "shield";
+  | "external";
 
 export default function Icon(props: { name: IconName; class?: string }) {
   const cls = () => props.class ?? "h-4 w-4";
@@ -107,22 +103,6 @@ export default function Icon(props: { name: IconName; class?: string }) {
           <path d="M12 19h8" />
         </svg>
       );
-    case "monitor":
-      return (
-        <svg
-          viewBox="0 0 24 24"
-          class={cls()}
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.75"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <rect x="2" y="3" width="20" height="14" rx="2" />
-          <path d="M8 21h8M12 17v4" />
-        </svg>
-      );
     case "alert":
       return (
         <svg
@@ -157,22 +137,6 @@ export default function Icon(props: { name: IconName; class?: string }) {
           <path d="M12 8h.01" />
         </svg>
       );
-    case "arrow-right":
-      return (
-        <svg
-          viewBox="0 0 24 24"
-          class={cls()}
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.75"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M5 12h14" />
-          <path d="m13 6 6 6-6 6" />
-        </svg>
-      );
     case "external":
       return (
         <svg
@@ -188,38 +152,6 @@ export default function Icon(props: { name: IconName; class?: string }) {
           <path d="M15 3h6v6" />
           <path d="M10 14 21 3" />
           <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-        </svg>
-      );
-    case "logout":
-      return (
-        <svg
-          viewBox="0 0 24 24"
-          class={cls()}
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.75"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
-          <path d="m16 17 5-5-5-5" />
-          <path d="M21 12H9" />
-        </svg>
-      );
-    case "shield":
-      return (
-        <svg
-          viewBox="0 0 24 24"
-          class={cls()}
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.75"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
         </svg>
       );
   }

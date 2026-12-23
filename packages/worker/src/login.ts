@@ -1,6 +1,6 @@
 import { clearCookie, readCookie, serializeCookie } from "./cookies";
 import { randomToken, sha256Base64Url } from "./crypto";
-import { escapeHtml, htmlResponse, page, redirectResponse } from "./html";
+import { errorPage, redirectResponse } from "./html";
 import {
   UpstreamAuthError,
   buildAuthorizeUrl,
@@ -38,10 +38,12 @@ export async function startConsoleLogin(
   provider: Provider
 ): Promise<Response> {
   if (!isProviderConfigured(env, provider)) {
-    return loginErrorPage(
+    return errorPage(
       "Sign-in unavailable",
       `${providerLabel(provider)} sign-in is not configured.`,
-      503
+      503,
+      "/login",
+      "Try signing in again"
     );
   }
 
@@ -89,14 +91,14 @@ export async function finishConsoleLogin(
   const clearStateCookie = clearCookie(LOGIN_STATE_COOKIE, request);
 
   if (!state || state !== cookieState) {
-    return loginErrorPage("Sign-in failed", "The sign-in state did not match. Start again.");
+    return errorPage("Sign-in failed", "The sign-in state did not match. Start again.", 400, "/login", "Try signing in again");
   }
 
   const raw = await env.OAUTH_KV.get(`console-login:${state}`);
   await env.OAUTH_KV.delete(`console-login:${state}`);
 
   if (!raw) {
-    return loginErrorPage("Sign-in expired", "This sign-in attempt expired. Start again.");
+    return errorPage("Sign-in expired", "This sign-in attempt expired. Start again.", 400, "/login", "Try signing in again");
   }
 
   let record: ConsoleLoginRecord;
@@ -116,11 +118,11 @@ export async function finishConsoleLogin(
       ...(typeof parsed.invite === "string" && parsed.invite ? { invite: parsed.invite } : {}),
     };
   } catch {
-    return loginErrorPage("Sign-in failed", "The sign-in state was invalid. Start again.");
+    return errorPage("Sign-in failed", "The sign-in state was invalid. Start again.", 400, "/login", "Try signing in again");
   }
 
   if (record.provider !== routeProvider) {
-    return loginErrorPage("Sign-in failed", "The sign-in provider did not match. Start again.");
+    return errorPage("Sign-in failed", "The sign-in provider did not match. Start again.", 400, "/login", "Try signing in again");
   }
 
   const providerError = url.searchParams.get("error");
@@ -132,7 +134,7 @@ export async function finishConsoleLogin(
 
   const code = url.searchParams.get("code");
   if (!code) {
-    return loginErrorPage("Sign-in failed", "The provider did not return an authorization code.");
+    return errorPage("Sign-in failed", "The provider did not return an authorization code.", 400, "/login", "Try signing in again");
   }
 
   try {
@@ -155,7 +157,7 @@ export async function finishConsoleLogin(
       ),
     });
     if (!result.ok) {
-      const response = loginErrorPage("Invite required", result.error, 403);
+      const response = errorPage("Invite required", result.error, 403, "/login", "Try signing in again");
       response.headers.append("Set-Cookie", clearStateCookie);
       return response;
     }
@@ -167,21 +169,9 @@ export async function finishConsoleLogin(
     return redirectResponse(safeNextPath(record.next), headers);
   } catch (error) {
     if (error instanceof UpstreamAuthError) {
-      return loginErrorPage("Sign-in failed", error.message);
+      return errorPage("Sign-in failed", error.message, 400, "/login", "Try signing in again");
     }
     console.error("Console sign-in failed", error);
-    return loginErrorPage("Sign-in failed", "Something went wrong while signing in. Try again.", 500);
+    return errorPage("Sign-in failed", "Something went wrong while signing in. Try again.", 500, "/login", "Try signing in again");
   }
-}
-
-function loginErrorPage(title: string, message: string, status = 400): Response {
-  return htmlResponse(
-    page(
-      title,
-      `<h1>${escapeHtml(title)}</h1>
-       <p class="error">${escapeHtml(message)}</p>
-       <p><a href="/login">Try signing in again</a></p>`
-    ),
-    status
-  );
 }

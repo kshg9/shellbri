@@ -221,6 +221,7 @@ async function runDaemon(config: DeviceConfig, flags: Flags): Promise<void> {
       tui = new AuditTui({
         events,
         deviceName: config.name,
+        workspaceRoots,
         onTogglePause: () => {
           daemon.togglePaused();
         },
