@@ -7,16 +7,14 @@
   "engines": {
     "node": ">=22"
   },
-  "workspaces": [
-    "packages/*"
-  ],
+  "packageManager": "pnpm@12.9.0",
   "scripts": {
-    "dev": "npm run dev -w @shellbri/worker",
-    "deploy": "npm run deploy -w @shellbri/worker",
-    "build": "npm run build --workspaces --if-present",
-    "typecheck": "npm run typecheck --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present",
-    "check": "npm run typecheck && npm run test"
+    "dev": "pnpm --filter @shellbri/worker dev",
+    "deploy": "pnpm --filter @shellbri/worker deploy",
+    "build": "pnpm -r --if-present build",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "check": "pnpm typecheck && pnpm test"
   },
   "devDependencies": {
     "typescript": "5.9.3"

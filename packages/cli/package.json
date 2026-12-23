@@ -35,19 +35,20 @@
     "access": "public"
   },
   "scripts": {
-    "prepublishOnly": "npm run build",
-    "prebuild": "npm run build -w @shellbri/protocol",
+    "prepublishOnly": "pnpm build",
+    "prebuild": "pnpm --filter @shellbri/protocol build",
     "build": "tsc -p tsconfig.json",
-    "pretypecheck": "npm run build -w @shellbri/protocol",
+    "pretypecheck": "pnpm --filter @shellbri/protocol build",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json --noEmit",
-    "pretest": "npm run build -w @shellbri/protocol",
+    "pretest": "pnpm --filter @shellbri/protocol build",
     "test": "vitest run"
   },
   "dependencies": {
     "@earendil-works/pi-tui": "^1.11.0",
-    "@shellbri/protocol": "0.1.1",
+    "@shellbri/protocol": "workspace:*",
     "diff": "8.0.4",
-    "ws": "8.23.1"
+    "ws": "8.23.1",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
