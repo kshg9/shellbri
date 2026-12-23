@@ -1,6 +1,6 @@
 {
   "name": "@shellbri/protocol",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "type": "module",
   "description": "Shared schemas, wire types, and tool definitions for shellbri",
   "license": "MIT",
@@ -28,7 +28,10 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist", "LICENSE"],
+  "files": [
+    "dist",
+    "LICENSE"
+  ],
   "publishConfig": {
     "access": "public"
   },
