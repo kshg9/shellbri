@@ -464,20 +464,36 @@ npm-side details worth knowing (per npm's trusted-publishers docs):
 
 ### 4.4 Release flow
 
-The publish workflow (`.github/workflows/publish.yml`) runs on a published
-GitHub Release or manual `workflow_dispatch`. It:
+The publish workflow (`.github/workflows/publish.yml`) runs when a `v*` tag is
+pushed or on manual `workflow_dispatch`. It has two jobs:
+
+`publish` (environment `npm`, permissions `contents: read` and
+`id-token: write`):
 
 - checks out the repo with `persist-credentials: false`,
 - sets up pnpm and Node 24 with `registry-url` and no package-manager cache,
 - runs `pnpm install --frozen-lockfile`,
 - installs `fd` and `ripgrep` (the CLI search tests require them),
 - runs `pnpm run check` and `pnpm run build`,
-- publishes `@shellbri/cli` using OIDC (`id-token: write`), with automatic
-  provenance:
-  - a release tag `vX.Y.Z` verifies `packages/cli/package.json` matches
-    `X.Y.Z` and publishes `@shellbri/cli`;
-  - any other release tag format fails with `Expected vX.Y.Z`;
-  - `workflow_dispatch` (no tag) publishes `@shellbri/cli`.
+- publishes `@shellbri/cli` using OIDC, with automatic provenance:
+  - a pushed tag `vX.Y.Z` verifies `packages/cli/package.json` matches `X.Y.Z`
+    and publishes `@shellbri/cli`;
+  - any other tag format fails with `Expected vX.Y.Z`;
+  - `workflow_dispatch` (no tag) publishes `@shellbri/cli` without creating a
+    GitHub Release.
+
+`release` (`needs: publish`, only for `v*` tags, permissions `contents: write`):
+
+- checks out the repo with `fetch-depth: 0` so git-cliff sees full tag history,
+- generates release notes with `orhun/git-cliff-action@v4` using
+  `cliff.toml` (`--latest --output release-notes.md`),
+- creates the GitHub Release with `gh release create` and the generated notes,
+  or updates it with `gh release edit` when the release already exists (for
+  example, on a re-run).
+
+`cliff.toml` configures git-cliff for Conventional Commits and groups entries
+into Features, Bug Fixes, Refactor, Build & Packaging, CI, Documentation,
+Maintenance, and Other, omitting version-bump commits.
 
 `packages/cli/package.json` is the single version source of truth.
 `@shellbri/protocol` stays private; the CLI build bundles it into
@@ -486,40 +502,46 @@ version and releasing a new CLI tag.
 
 To release a new version:
 
-1. Bump the version in `packages/cli/package.json`.
-2. Commit and push.
-3. Create and push a matching tag, then publish a GitHub Release for it:
+```sh
+pnpm -C packages/cli version patch -m "chore(cli): bump version to %s"
+git push --follow-tags
+```
 
-   ```sh
-   git tag vX.Y.Z
-   git push origin vX.Y.Z
-   gh release create vX.Y.Z --title "vX.Y.Z" --notes "..."
-   ```
+`pnpm version` updates `packages/cli/package.json`, commits the bump, and
+creates the `vX.Y.Z` tag. `git push --follow-tags` pushes both the commit and
+the tag; the tag push triggers the Publish workflow. Use `minor` or `major`
+instead of `patch` as needed.
 
-   The tag must be `vX.Y.Z` and match `packages/cli/package.json`; the workflow
-   fails before publishing if they differ or if the tag has any other format.
-   You can also run the **Publish** workflow manually from the Actions tab
-   (**workflow_dispatch**).
+The tag must be `vX.Y.Z` and match `packages/cli/package.json`; the workflow
+fails before publishing if they differ or if the tag has any other format. You
+can also run the **Publish** workflow manually from the Actions tab
+(**workflow_dispatch**) to publish the current version without creating a
+release.
 
-4. Watch the workflow run (`gh run watch` or the Actions tab). A successful run
-   validates the trusted-publisher configuration end to end. If it fails with
-   an OIDC/trusted-publisher error, re-check §4.3 field by field — owner, repo,
-   workflow filename, environment name must match exactly. Do not publish the
-   same version twice; bump and re-release instead.
-5. If the workflow fails before publishing (for example a test failure), fix
-   the workflow or code on `main`, then re-run it with
-   `gh workflow run publish.yml --ref main` (or re-run the failed job if the
-   workflow file itself did not change). The tag can stay where it is as long
-   as the version was never published.
+Watch the workflow run (`gh run watch` or the Actions tab). A successful run
+validates the trusted-publisher configuration end to end. If it fails with an
+OIDC/trusted-publisher error, re-check §4.3 field by field — owner, repo,
+workflow filename, environment name must match exactly. Do not publish the same
+version twice; bump and re-release instead.
+
+If the workflow fails before publishing (for example a test failure), fix the
+workflow or code on `main`, then re-run it with
+`gh workflow run publish.yml --ref main` (or re-run the failed job if the
+workflow file itself did not change). The tag can stay where it is as long as
+the version was never published. If the publish job succeeded but the release
+job failed, re-run the failed release job or `git push` the tag again after
+fixing; the release job edits an existing GitHub Release instead of failing.
 
 Notes:
 
 - Only `@shellbri/cli` is published. `@shellbri/protocol` is private and
   bundled into the CLI at build time; it does not appear in the packed CLI
   package's `dependencies`.
-- The workflow verifies that the release tag matches
-  `packages/cli/package.json`; mismatches and unsupported tag formats fail with
-  an error before publishing.
+- The `publish` job verifies that the tag matches `packages/cli/package.json`
+  before publishing; the `release` job runs only after publishing succeeds.
+- Release notes come from `cliff.toml` and cover the commits since the previous
+  `v*` tag; version-bump commits are skipped, and commits with an unrecognized
+  prefix fall into Other.
 - Provenance is generated automatically for public repositories (no
   `--provenance` flag needed) — it records, on the package page, that the
   tarball was built by `kshg9/shellbri`'s `publish.yml`. Your locally published
