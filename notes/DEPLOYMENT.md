@@ -5,7 +5,7 @@ This guide covers, in order:
 1. Testing everything locally before deploying.
 2. Putting the code on GitHub with CI and supply-chain safeguards.
 3. Deploying the Worker, D1, KV, Durable Object, and web console to Cloudflare.
-4. Publishing the CLI (`@shellbri/cli`) and shared protocol (`@shellbri/protocol`) to npm with trusted publishing.
+4. Publishing the CLI (`@shellbri/cli`) to npm with trusted publishing.
 5. Dependency and supply-chain monitoring.
 6. Whether to use GitHub or Tangled.
 7. Troubleshooting.
@@ -25,7 +25,7 @@ user and repository name if they differ.
 | `DeviceSession` Durable Object | `packages/worker/src/device-session.ts` | Cloudflare Durable Objects |
 | Web console (SolidJS + DaisyUI) | `packages/web` → `packages/web/dist` | Served by the Worker via the `ASSETS` binding |
 | CLI / daemon | `packages/cli` | npm package `@shellbri/cli` |
-| Shared schemas | `packages/protocol` | npm package `@shellbri/protocol` |
+| Shared schemas | `packages/protocol` | Private workspace package, bundled into `@shellbri/cli` at build time |
 
 The Worker is the only Cloudflare deployment. The CLI runs on each machine you
 pair and connects outbound to the Worker over WebSocket.
@@ -110,22 +110,22 @@ npx wrangler deploy --dry-run
 
 # Inspect what would be published to npm
 cd ../..
-npm pack --dry-run -w @shellbri/protocol
-npm pack --dry-run -w @shellbri/cli
-npm publish --dry-run -w @shellbri/protocol --access public
-npm publish --dry-run -w @shellbri/cli --access public
+pnpm --filter @shellbri/cli pack --dry-run
+pnpm --filter @shellbri/cli publish --dry-run --access public
 ```
 
-`npm pack --dry-run` must show only `dist/`, `LICENSE`, `package.json`, and
-`README.md` (if present). It must never include `.dev.vars`, `.wrangler`, or
-source maps with secrets.
+`pnpm --filter @shellbri/cli pack --dry-run` must show only `dist/` (including
+the bundled `dist/index.js`), `LICENSE`, `package.json`, and `README.md` (if
+present). It must never include `.dev.vars`, `.wrangler`, or source maps with
+secrets. `@shellbri/protocol` is private and bundled into `dist/index.js`; it
+does not appear in the packed package's `dependencies`.
 
 To test the packed CLI tarball:
 
 ```sh
-npm pack -w @shellbri/cli
-npx --yes ./shellbri-cli-0.1.0.tgz --help
-rm shellbri-cli-0.1.0.tgz
+pnpm --filter @shellbri/cli pack
+npx --yes ./shellbri-cli-0.1.3.tgz --help
+rm ./shellbri-cli-0.1.3.tgz
 ```
 
 ### 1.5 Reset local state if needed
@@ -168,8 +168,8 @@ sure no secrets are staged.
   by design
 - `npm run check` (typecheck + tests)
 - `npm run build`
-- `npm pack --dry-run` for both publishable packages (`@shellbri/protocol`,
-  `@shellbri/cli`)
+- `pnpm --filter @shellbri/cli pack --dry-run` (the only publishable package;
+  `@shellbri/protocol` is private and bundled into the CLI)
 
 All actions are referenced by major version tag (`actions/checkout@v7`, etc.),
 which Dependabot keeps updated via weekly PRs. `permissions: contents: read` and
@@ -347,12 +347,14 @@ scoped to the account and rotate it if exposed.
 
 ## 4. Publish to npm
 
-Two packages are published:
+One package is published:
 
-- `@shellbri/protocol` — shared schemas and wire types (dependency of the CLI).
-- `@shellbri/cli` — the CLI/daemon providing the `shellbri` binary.
+- `@shellbri/cli` — the CLI/daemon providing the `shellbri` binary. Its build
+  bundles the shared schemas and wire types from `@shellbri/protocol`.
 
-The Worker and web packages are private and are not published.
+The Worker, web, and protocol packages are private and are not published.
+`@shellbri/protocol` is built as a workspace dependency and bundled into
+`packages/cli/dist/index.js` at build time.
 
 ### 4.1 npm account setup
 
@@ -366,19 +368,17 @@ The Worker and web packages are private and are not published.
    ```
 
 4. Create the `@shellbri` npm organization (free plan is fine for public
-   packages) if you have not already, and confirm the names are available:
+   packages) if you have not already, and confirm the name is available:
 
    ```sh
    npm view @shellbri/cli
-   npm view @shellbri/protocol
    ```
 
-   Both `npm view` calls should 404 (not taken yet). The `shellbri` binary name
+   The `npm view` call should 404 (not taken yet). The `shellbri` binary name
    inside the package is unaffected by scoping.
 
-5. Make sure `repository.url` in both `packages/cli/package.json` and
-   `packages/protocol/package.json` matches your GitHub repository exactly.
-   Trusted publishing and provenance require this.
+5. Make sure `repository.url` in `packages/cli/package.json` matches your GitHub
+   repository exactly. Trusted publishing and provenance require this.
 
 ### 4.2 First publish (manual, once)
 
@@ -386,15 +386,13 @@ Trusted publishing can only be configured after a package exists, so do the
 first publish manually with 2FA:
 
 ```sh
-npm run build
-npm publish -w @shellbri/protocol --access public
-npm publish -w @shellbri/cli --access public
+pnpm run build
+pnpm --filter @shellbri/cli publish --access public
 ```
 
 npm prompts for your 2FA one-time password. Verify:
 
 ```sh
-npm view @shellbri/protocol version
 npm view @shellbri/cli version
 ```
 
@@ -407,10 +405,12 @@ required; optionally add yourself as a required reviewer so every release needs
 a manual approval click. Commit and push the workflows first if you have not
 (the environment page is enough for the OIDC claim to match).
 
-Then, for **each** package (`@shellbri/protocol` and `@shellbri/cli`):
+Then, on the `@shellbri/cli` package page
+(<https://www.npmjs.com/package/@shellbri/cli>), configure its trusted
+publisher. (`@shellbri/protocol` is private and is bundled into the CLI, so it
+needs no trusted publisher connection.)
 
-1. Open the package page on npmjs.com (for example
-   <https://www.npmjs.com/package/@shellbri/cli>) → the **Settings** tab.
+1. Open the package page on npmjs.com → the **Settings** tab.
 2. Under **Trusted Publisher**, click **Add Trusted Publisher connection for
    GitHub Actions**.
 3. Fill in exactly (the provider and these fields are fixed once saved):
@@ -468,29 +468,39 @@ The publish workflow (`.github/workflows/publish.yml`) runs on a published
 GitHub Release or manual `workflow_dispatch`. It:
 
 - checks out the repo with `persist-credentials: false`,
-- sets up Node 24 with `registry-url` and no package-manager cache,
-- runs `npm ci`,
+- sets up pnpm and Node 24 with `registry-url` and no package-manager cache,
+- runs `pnpm install --frozen-lockfile`,
 - installs `fd` and `ripgrep` (the CLI search tests require them),
-- runs `npm run check` and `npm run build`,
-- publishes `@shellbri/protocol` then `@shellbri/cli` using OIDC
-  (`id-token: write`), with automatic provenance.
+- runs `pnpm run check` and `pnpm run build`,
+- publishes `@shellbri/cli` using OIDC (`id-token: write`), with automatic
+  provenance:
+  - a release tag `vX.Y.Z` verifies `packages/cli/package.json` matches
+    `X.Y.Z` and publishes `@shellbri/cli`;
+  - any other release tag format fails with `Expected vX.Y.Z`;
+  - `workflow_dispatch` (no tag) publishes `@shellbri/cli`.
+
+`packages/cli/package.json` is the single version source of truth.
+`@shellbri/protocol` stays private; the CLI build bundles it into
+`packages/cli/dist/index.js`, so protocol changes ship by bumping the CLI
+version and releasing a new CLI tag.
 
 To release a new version:
 
-1. Bump the version in **both** `packages/protocol/package.json` and
-   `packages/cli/package.json` (keep the CLI's `@shellbri/protocol` dependency
-   version in sync; the CLI publishes as `@shellbri/cli`).
+1. Bump the version in `packages/cli/package.json`.
 2. Commit and push.
-3. Create and push a tag, then publish a GitHub Release for it:
+3. Create and push a matching tag, then publish a GitHub Release for it:
 
    ```sh
-   git tag v0.1.1
-   git push origin v0.1.1
-   gh release create v0.1.1 --title "v0.1.1" --notes "..."
+   git tag vX.Y.Z
+   git push origin vX.Y.Z
+   gh release create vX.Y.Z --title "vX.Y.Z" --notes "..."
    ```
 
-   Or run the **Publish** workflow manually from the Actions tab
+   The tag must be `vX.Y.Z` and match `packages/cli/package.json`; the workflow
+   fails before publishing if they differ or if the tag has any other format.
+   You can also run the **Publish** workflow manually from the Actions tab
    (**workflow_dispatch**).
+
 4. Watch the workflow run (`gh run watch` or the Actions tab). A successful run
    validates the trusted-publisher configuration end to end. If it fails with
    an OIDC/trusted-publisher error, re-check §4.3 field by field — owner, repo,
@@ -504,8 +514,12 @@ To release a new version:
 
 Notes:
 
-- The workflow publishes both packages every time. Bump both versions together,
-  or edit the workflow to skip a package whose version is already published.
+- Only `@shellbri/cli` is published. `@shellbri/protocol` is private and
+  bundled into the CLI at build time; it does not appear in the packed CLI
+  package's `dependencies`.
+- The workflow verifies that the release tag matches
+  `packages/cli/package.json`; mismatches and unsupported tag formats fail with
+  an error before publishing.
 - Provenance is generated automatically for public repositories (no
   `--provenance` flag needed) — it records, on the package page, that the
   tarball was built by `kshg9/shellbri`'s `publish.yml`. Your locally published
@@ -567,7 +581,7 @@ integration and rebuilding CI. Keep GitHub as the source of truth for now.
 | `wrangler d1 migrations apply` says no migrations | Run it from `packages/worker`; the `migrations_dir` is relative to that folder. |
 | npm publish fails with `ENEEDAUTH` | Trusted publisher fields must match exactly: owner, repo, workflow filename `publish.yml`, environment `npm`; `id-token: write` must be set. |
 | npm publish fails with provenance/repository error | `repository.url` in `package.json` must match the GitHub repo; the repo must be public for provenance. |
-| `npm publish` says version already exists | Bump versions in both publishable packages before releasing. |
+| `npm publish` says version already exists | Bump `packages/cli/package.json` before releasing; never publish the same version twice. |
 | Local tests fail after changing `wrangler.jsonc` | Run `npx wrangler types --include-runtime=false src/env.d.ts` in `packages/worker` to refresh bindings. |
 
 ---
@@ -583,7 +597,7 @@ integration and rebuilding CI. Keep GitHub as the source of truth for now.
 - [ ] MCP client completes OAuth and can call `ping` / `list_devices` / `read`.
 - [ ] GitHub repo is public (for provenance), CI is green, branch protection on.
 - [ ] Socket GitHub App installed on the repo; Dependabot alerts and secret scanning enabled.
-- [ ] npm packages published (`@shellbri/protocol`, `@shellbri/cli`).
-- [ ] `npm` environment created on GitHub; trusted publisher configured for both packages with **Allow npm publish** checked (or a deliberate stage-only choice).
-- [ ] First workflow release succeeded (validates the trusted publisher; approve staged versions if stage-only); 2FA-disallow-tokens enabled on both packages.
+- [ ] npm package published (`@shellbri/cli`).
+- [ ] `npm` environment created on GitHub; trusted publisher configured for `@shellbri/cli` with **Allow npm publish** checked (or a deliberate stage-only choice).
+- [ ] First workflow release succeeded (validates the trusted publisher; approve staged versions if stage-only); 2FA-disallow-tokens enabled on `@shellbri/cli`.
 - [ ] `.dev.vars` and any local secrets are not committed.

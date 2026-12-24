@@ -50,7 +50,5 @@ jobs:
       - name: Build
         run: pnpm run build
 
-      - name: Inspect publishable packages
-        run: |
-          pnpm --filter @shellbri/protocol pack --dry-run
-          pnpm --filter @shellbri/cli pack --dry-run
+      - name: Inspect publishable package
+        run: pnpm --filter @shellbri/cli pack --dry-run

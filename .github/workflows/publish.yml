@@ -49,5 +49,30 @@ jobs:
       - name: Build
         run: pnpm run build
 
-      - name: Publish changed packages
-        run: pnpm -r publish --access public --no-git-checks
+      - name: Publish packages
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${TAG}" ]; then
+            echo "No release tag (workflow_dispatch): publishing @shellbri/cli."
+            pnpm --filter @shellbri/cli publish --access public --no-git-checks
+            exit 0
+          fi
+
+          case "${TAG}" in
+            v*)
+              VERSION="${TAG#v}"
+              PKG_VERSION="$(node -p "require('./packages/cli/package.json').version")"
+              if [ "${PKG_VERSION}" != "${VERSION}" ]; then
+                echo "::error::Tag ${TAG} does not match packages/cli/package.json version ${PKG_VERSION}." >&2
+                exit 1
+              fi
+              pnpm --filter @shellbri/cli publish --access public --no-git-checks
+              ;;
+            *)
+              echo "::error::Unsupported release tag '${TAG}'. Expected vX.Y.Z." >&2
+              exit 1
+              ;;
+          esac

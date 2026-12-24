@@ -4,7 +4,7 @@ Self-hosted remote MCP on Cloudflare. One MCP URL with OAuth, plus a CLI that
 pairs your machines and runs tools on them.
 
 - Live: <https://shellbri.j22.workers.dev> (MCP: `https://shellbri.j22.workers.dev/mcp`)
-- npm: [`@shellbri/cli`](https://www.npmjs.com/package/@shellbri/cli), [`@shellbri/protocol`](https://www.npmjs.com/package/@shellbri/protocol)
+- npm: [`@shellbri/cli`](https://www.npmjs.com/package/@shellbri/cli)
 - License: MIT
 
 ## Quick start

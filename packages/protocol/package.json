@@ -1,6 +1,7 @@
 {
   "name": "@shellbri/protocol",
   "version": "0.1.2",
+  "private": true,
   "type": "module",
   "description": "Shared schemas, wire types, and tool definitions for shellbri",
   "license": "MIT",
@@ -32,11 +33,7 @@
     "dist",
     "LICENSE"
   ],
-  "publishConfig": {
-    "access": "public"
-  },
   "scripts": {
-    "prepublishOnly": "pnpm build",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

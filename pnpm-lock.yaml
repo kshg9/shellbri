@@ -175,9 +175,6 @@ importers:
       '@earendil-works/pi-tui':
         specifier: ^1.11.0
         version: 1.11.0
-      '@shellbri/protocol':
-        specifier: workspace:*
-        version: link:../protocol
       diff:
         specifier: 8.0.4
         version: 8.0.4
@@ -188,12 +185,18 @@ importers:
         specifier: 4.6.7
         version: 4.6.7
     devDependencies:
+      '@shellbri/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       '@types/node':
         specifier: 26.6.12
         version: 26.6.12
       '@types/ws':
         specifier: 8.5.10
         version: 8.5.10
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
       typescript:
         specifier: 5.9.3
         version: 5.9.3
