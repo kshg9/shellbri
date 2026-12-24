@@ -54,13 +54,25 @@
 			]
 		}
 	],
-	// The SolidJS console is built into packages/web/dist and served by the
-	// Worker through this binding. The Worker runs first so /mcp, /api, OAuth
-	// callbacks, and device routes are handled before static assets.
+	// The SolidJS console is built into packages/web/dist and served through
+	// this binding. Only dynamic routes hit the Worker; static assets
+	// (/icon.svg, /icon.png, /assets/*) bypass it so Cloudflare applies
+	// public/_headers rules. Everything else falls back to index.html via the
+	// SPA handler (/, /console, /login, /device, /authorize, /admin/*).
 	"assets": {
 		"directory": "../web/dist",
 		"binding": "ASSETS",
 		"not_found_handling": "single-page-application",
-		"run_worker_first": true
+		"run_worker_first": [
+			"/mcp",
+			"/mcp/*",
+			"/oauth/*",
+			"/.well-known/*",
+			"/api/*",
+			"/login/*",
+			"/auth/*",
+			"/invite/*",
+			"/device/*"
+		]
 	}
 }

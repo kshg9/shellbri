@@ -27,10 +27,66 @@ function methodNotAllowed(allow: string): Response {
   });
 }
 
+/** The single OAuth scope shellbri issues. Shared with the provider wiring in index.ts. */
+export const MCP_SCOPES = ["mcp"];
+
+/**
+ * RFC 9728 protected resource metadata served at the bare well-known path.
+ * The OAuth provider only answers the canonical URL it constructs from
+ * resourceMetadata.resource (/.well-known/oauth-protected-resource/mcp), but
+ * some MCP clients (e.g. Sarvam Cowork) probe the prefix path directly, so the
+ * Worker entrypoint answers it before delegating to the provider. The path
+ * needs no auth: it only repeats endpoints the provider already publishes.
+ */
+export function handleProtectedResourceWellKnown(
+  request: Request,
+  env: Env,
+  resourceName: string,
+): Response {
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: {
+        "Access-Control-Allow-Origin": "*",
+        "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+        "Access-Control-Allow-Headers": "*",
+        "Access-Control-Max-Age": "86400",
+      },
+    });
+  }
+  if (request.method !== "GET" && request.method !== "HEAD") {
+    return methodNotAllowed("GET, HEAD, OPTIONS");
+  }
+  const body = JSON.stringify({
+    resource: env.MCP_RESOURCE,
+    authorization_servers: [new URL(env.MCP_RESOURCE).origin],
+    bearer_methods_supported: ["header"],
+    resource_name: resourceName,
+    scopes_supported: MCP_SCOPES,
+  });
+  return new Response(request.method === "HEAD" ? null : body, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/json",
+      "Access-Control-Allow-Origin": "*",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
 /** Every route except /mcp and the OAuth provider's own endpoints. */
 export async function handleDefaultRequest(request: Request, env: Env): Promise<Response> {
   const { pathname } = new URL(request.url);
   const method = request.method;
+
+  // Anything else under /.well-known/ is the OAuth provider's namespace
+  // (oauth-authorization-server, oauth-protected-resource/<resource>).
+  // Unmatched paths must 404 as JSON-RPC/HTML-discovering clients expect,
+  // never fall through to the SPA's index.html.
+  if (pathname.startsWith("/.well-known/")) {
+    return textResponse("Not found\n", 404);
+  }
 
   // JSON API used by the SolidJS console.
   if (pathname === "/api/session") {

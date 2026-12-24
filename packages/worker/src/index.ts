@@ -24,7 +24,7 @@ import {
   type DeviceToolResult,
 } from "@shellbri/protocol";
 import { z } from "zod";
-import { handleDefaultRequest } from "./router";
+import { handleDefaultRequest, handleProtectedResourceWellKnown, MCP_SCOPES } from "./router";
 import { callDeviceTool, getDeviceStatus } from "./device-runtime";
 import { listDevices } from "./devices";
 import { userExists, type User } from "./users";
@@ -142,10 +142,36 @@ async function resolveOnlineDevice(
  * between requests here.
  */
 export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpServer {
-  const server = new McpServer({
-    name: "shellbri",
-    version: "0.1.0",
-  });
+  // Icons live next to the web console on the Worker's origin. Clients fetch
+  // them without credentials, and the spec expects icon URLs to be same-origin.
+  const serverOrigin = new URL(runtimeEnv.MCP_RESOURCE).origin;
+  const server = new McpServer(
+    {
+      name: "shellbri",
+      title: "shellbri",
+      version: "0.1.0",
+      description: "Self-hosted remote MCP for running tools on your own machines.",
+      websiteUrl: `${serverOrigin}/`,
+      icons: [
+        {
+          src: `${serverOrigin}/icon.png`,
+          mimeType: "image/png",
+          sizes: ["256x256"],
+        },
+        {
+          src: `${serverOrigin}/icon.svg`,
+          mimeType: "image/svg+xml",
+          sizes: ["any"],
+        },
+      ],
+    },
+    {
+      instructions:
+        "Use these tools to run commands and work with files on paired shellbri devices. " +
+        "Pair a machine with the shellbri CLI first; when more than one device is online, " +
+        "pass its name or id as the device argument.",
+    }
+  );
   const user = authInfo?.extra?.user as User | undefined;
 
   server.registerTool(
@@ -239,29 +265,15 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
         openWorldHint: true,
       },
     },
-    async (input) => {
-      if (!user) {
-        return textToolResult("Sign in is required to run commands.", true);
-      }
-      const target = await resolveOnlineDevice(runtimeEnv, user.id, input.device);
-      if (!target.ok) return textToolResult(target.message, true);
-
+    (input) => withDevice(user, input.device, async (target) => {
       const timeoutMs = input.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
-      try {
-        return await callDeviceTool(runtimeEnv, target.device.id, EXEC_TOOL_NAME, {
-          command: input.command,
-          ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
-          timeoutMs,
-          ...(input.yieldTimeMs !== undefined ? { yieldTimeMs: input.yieldTimeMs } : {}),
-        }, timeoutMs);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        return textToolResult(
-          `Command failed on ${target.device.name} (${target.device.id}): ${message}`,
-          true
-        );
-      }
-    }
+      return callDeviceTool(runtimeEnv, target.device.id, EXEC_TOOL_NAME, {
+        command: input.command,
+        ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+        timeoutMs,
+        ...(input.yieldTimeMs !== undefined ? { yieldTimeMs: input.yieldTimeMs } : {}),
+      }, timeoutMs);
+    })
   );
 
   // Shared device tools: run a command or touch files on a paired machine.
@@ -535,6 +547,16 @@ const oauthProvider = new OAuthProvider<Env>({
   tokenEndpoint: "/oauth/token",
   clientRegistrationEndpoint: "/oauth/register",
 
+  // Log failed client handshakes/DCR/token exchanges; the provider still
+  // answers with its own RFC-compliant error response.
+  onError({ status, code, internal, request }) {
+    console.warn({ status, code, internal, url: request?.url });
+  },
+
+  // Advertised in the authorization-server discovery document so stricter
+  // clients know the consent scope in advance.
+  scopesSupported: MCP_SCOPES,
+
   apiRoute: "/mcp",
   apiHandler: {
     async fetch(request, env, ctx) {
@@ -588,6 +610,9 @@ const oauthProvider = new OAuthProvider<Env>({
     resource: runtimeEnv.MCP_RESOURCE,
     resource_name: "shellbri",
   },
+  // Baseline scopes the MCP resource requires; the provider resolves this into
+  // the protected resource metadata's scopes_supported and the 401 scope challenge.
+  requiredScopes: MCP_SCOPES,
 
   // Let MCP clients identify themselves with a Client ID Metadata Document
   // (an https URL client_id) instead of asking the user for a client secret.
@@ -609,6 +634,11 @@ export default {
           { status: 500, headers: { "content-type": "text/plain; charset=utf-8" } }
         )
       );
+    }
+    // The OAuth provider only answers the canonical protected-resource metadata
+    // path; serve the bare RFC 9728 prefix here for clients that probe it.
+    if (new URL(request.url).pathname === "/.well-known/oauth-protected-resource") {
+      return Promise.resolve(handleProtectedResourceWellKnown(request, env, "shellbri"));
     }
     return oauthProvider.fetch(request, env, ctx);
   },
