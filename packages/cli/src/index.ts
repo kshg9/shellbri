@@ -18,7 +18,7 @@ import {
   writeConfig,
   type DeviceConfig,
 } from "./config.js";
-import { attachAuditLog } from "./audit.js";
+import { attachAuditLog, auditLogPath } from "./audit.js";
 import { DeviceDaemon } from "./daemon.js";
 import { resolveWorkspaceRoots } from "./exec.js";
 import { DaemonEventBus } from "./events.js";
@@ -77,8 +77,8 @@ function printHelp(): void {
   console.log(`shellbri — connect local machines to your shellbri MCP server
 
 Usage:
-  shellbri connect [--url <origin>] [--name <name>] [--workspace <dir>] [--force] [--no-open] [--no-daemon] [--plain]
-  shellbri daemon  [--workspace <dir>] [--plain]
+  shellbri connect [--url <origin>] [--name <name>] [--workspace <dir>] [--force] [--no-open] [--no-daemon] [--plain] [--read-only]
+  shellbri daemon  [--workspace <dir>] [--plain] [--read-only]
   shellbri logout [--url <origin>]
   shellbri status
   shellbri help
@@ -97,6 +97,8 @@ Options:
   --no-open            Do not open the browser during pairing
   --no-daemon          Pair only, then exit without keeping the device connected
   --plain              Disable the inline audit TUI and print one-line tool logs instead
+  --read-only          Block exec and mutating/process-control tools (read/search only)
+  --debug              Print daemon connection debug logs to stderr
 
 Environment:
   SHELLBRI_URL   Default server origin (default: http://localhost:8787)
@@ -194,11 +196,13 @@ function pickWorkspaceRoots(flags: Flags, config: DeviceConfig): string[] {
 /** Keeps the daemon running until the user stops it or the credential dies. */
 async function runDaemon(config: DeviceConfig, flags: Flags): Promise<void> {
   const workspaceRoots = pickWorkspaceRoots(flags, config);
+  const readOnly = flags.has("read-only");
   const events = new DaemonEventBus();
   const useTui = process.stdout.isTTY && process.stdin.isTTY && !flags.has("plain");
   let tui: AuditTui | null = null;
   const daemon = new DeviceDaemon(config, {
     workspaceRoots,
+    readOnly,
     debug: flags.has("debug"),
     events,
     ...(useTui ? { log: () => undefined, errorLog: () => undefined } : {}),
@@ -222,6 +226,7 @@ async function runDaemon(config: DeviceConfig, flags: Flags): Promise<void> {
         events,
         deviceName: config.name,
         workspaceRoots,
+        readOnly,
         onTogglePause: () => {
           daemon.togglePaused();
         },
@@ -234,7 +239,11 @@ async function runDaemon(config: DeviceConfig, flags: Flags): Promise<void> {
       });
       tui.start();
     } else {
-      detachPlain = attachPlainLog(events);
+      detachPlain = attachPlainLog(events, (line) => console.log(line), {
+        readOnly,
+        workspaceRoots,
+        auditLogPath: auditLogPath(),
+      });
     }
     await daemon.run();
   } finally {
@@ -271,7 +280,11 @@ async function connect(flags: Flags): Promise<void> {
   }
 
   if (flags.has("no-daemon")) {
-    console.log("Run `shellbri daemon` to keep this device connected.");
+    console.log(
+      flags.has("read-only")
+        ? "Run `shellbri daemon --read-only` to keep this device connected in read-only mode."
+        : "Run `shellbri daemon` to keep this device connected."
+    );
     return;
   }
   await runDaemon(config, flags);
@@ -328,6 +341,7 @@ function showStatus(): void {
   console.log(`Paired:       ${config.createdAt}`);
   console.log(`Workspace:    ${config.workspaceRoots.join(", ") || "(current directory at start)"}`);
   console.log(`Credentials:  ${configPath()}`);
+  console.log(`Audit log:    ${auditLogPath()}`);
   console.log("");
   console.log("Run `shellbri daemon` to connect this device.");
 }

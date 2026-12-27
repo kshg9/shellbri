@@ -10,12 +10,13 @@ import {
 import {
   AuditComponent,
   AuditState,
+  attachPlainLog,
   formatCallSnapshot,
   formatWorkspaceForFooter,
   resolveEditorCommand,
 } from "../src/tui.js";
 import { previewTailText } from "../src/tui-spool.js";
-import type { ToolStartEvent } from "../src/events.js";
+import { DaemonEventBus, type ToolStartEvent } from "../src/events.js";
 
 function start(
   callId: string,
@@ -348,6 +349,8 @@ describe("AuditState Pi-style card rendering", () => {
     expect(row).toBeDefined();
     expect(row).toContain("BLOCKED");
     expect(row.trimEnd().endsWith("BLOCKED")).toBe(true);
+
+    expect(plain.join("\n")).toContain("Blocked by local policy");
 
     const colored = render(state, 60, 8, true).join("\n");
     expect(colored).toContain("\x1b[33mBLOCKED\x1b[39m");
@@ -858,6 +861,31 @@ describe("AuditState responsive footer and layout", () => {
     expect(paused).toContain("\x1b[33mpaused\x1b[39m");
   });
 
+  it("renders a read-only badge in the footer status row", () => {
+    const state = new AuditState({ readOnly: true });
+    state.applyWsStatus(device());
+    const lines = render(state, 120, 12, false, 1_100);
+    const footer = lines[lines.length - 2]!;
+    expect(footer).toContain("read-only");
+    expect(footer).toContain("● laptop · online");
+    expect(footer.trimEnd().endsWith("● laptop · online")).toBe(true);
+
+    const colored = render(state, 120, 12, true, 1_100).join("\n");
+    expect(colored).toContain("\x1b[36mread-only\x1b[39m");
+    expect(render(new AuditState(), 120, 12, false, 1_100).join("\n")).not.toContain(
+      "read-only"
+    );
+
+    // The mode chip survives narrow footers even alongside the error counter.
+    state.applyToolStart(start("1", "read", "a.txt", 1_000));
+    state.applyToolEnd({ callId: "1", status: "error", durationMs: 1, resultPreview: "boom" });
+    const narrow = render(state, 40, 10, false, 1_100);
+    const narrowFooter = narrow[narrow.length - 2]!;
+    expect(narrowFooter).toContain("read-only");
+    expect(narrowFooter).toContain("● laptop · online");
+    expect(visibleWidth(narrowFooter)).toBeLessThanOrEqual(40);
+  });
+
   it("fits compact footer controls on half-screen 78x36 and 72x24 layouts", () => {
     const state = new AuditState();
     state.applyWsStatus(device());
@@ -1265,5 +1293,72 @@ describe("AuditState spooling and editor snapshots", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("plain mode logs", () => {
+  it("prints the mode, workspace, audit log, and read-only block reasons", () => {
+    const bus = new DaemonEventBus();
+    const lines: string[] = [];
+    const detach = attachPlainLog(bus, (line) => lines.push(line), {
+      readOnly: true,
+      workspaceRoots: ["/tmp/work"],
+      auditLogPath: "/tmp/audit.jsonl",
+    });
+    bus.emit("tool:start", {
+      callId: "call-1",
+      tool: "write",
+      summary: "notes.txt",
+      args: { path: "notes.txt", content: "nope" },
+      startedAt: 1_000,
+    });
+    bus.emit("tool:end", {
+      callId: "call-1",
+      status: "blocked",
+      durationMs: 2,
+      resultPreview: 'Tool "write" is disabled: daemon is running in read-only mode.',
+    });
+    detach();
+
+    expect(lines.some((line) => line.includes("read-only mode (blocked: exec, write, edit, start_process, send_input, stop_process)"))).toBe(true);
+    expect(lines.some((line) => line.includes("workspace /tmp/work"))).toBe(true);
+    expect(lines.some((line) => line.includes("audit log /tmp/audit.jsonl"))).toBe(true);
+    const blocked = lines.find((line) => line.includes("✗ blocked"))!;
+    expect(blocked).toContain("write notes.txt");
+    expect(blocked).toContain('Tool "write" is disabled: daemon is running in read-only mode.');
+    expect(blocked).toMatch(/^\[\d{2}:\d{2}:\d{2}\] ✗ blocked /);
+    expect(blocked).not.toContain("BLOCKED");
+    expect(blocked.trimEnd().endsWith("2ms")).toBe(true);
+  });
+
+  it("logs read-write mode and includes tool names in normal call logs", () => {
+    const bus = new DaemonEventBus();
+    const lines: string[] = [];
+    const detach = attachPlainLog(bus, (line) => lines.push(line), {
+      readOnly: false,
+    });
+    bus.emit("tool:start", {
+      callId: "call-1",
+      tool: "read",
+      summary: "README.md",
+      args: { path: "README.md" },
+      startedAt: 1_000,
+    });
+    bus.emit("tool:end", {
+      callId: "call-1",
+      status: "ok",
+      durationMs: 3,
+      resultPreview: "ok",
+    });
+    bus.emit("daemon:paused", { paused: true });
+    bus.emit("daemon:paused", { paused: false });
+    detach();
+
+    expect(lines[0]).toContain("read-write mode (all tools enabled)");
+    const ok = lines.find((line) => line.includes("✓ ok"))!;
+    expect(ok).toContain("read README.md");
+    expect(ok).not.toContain(" — ");
+    expect(lines.some((line) => line.includes("paused daemon"))).toBe(true);
+    expect(lines.some((line) => line.includes("resumed daemon"))).toBe(true);
   });
 });

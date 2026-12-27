@@ -33,6 +33,7 @@ import {
   maybeSpoolEntry,
   resolveEditorCommand,
 } from "./tui-spool.js";
+import { READ_ONLY_BLOCKED_TOOLS } from "./policy.js";
 
 export { formatCallSnapshot, formatDuration, resolveEditorCommand };
 
@@ -434,12 +435,17 @@ export class AuditState {
   filter = "";
   filterMode = false;
   paused = false;
+  readOnly = false;
   wsStatus: WsStatus = "connecting";
   deviceName = "";
   workspaceRoots: readonly string[] = [];
   expandedId: string | null = null;
   expandAll = false;
   pagerOpen = false;
+
+  constructor(options: { readOnly?: boolean } = {}) {
+    if (options.readOnly !== undefined) this.readOnly = options.readOnly;
+  }
 
   private selectedId: string | null = null;
   private following = true;
@@ -867,6 +873,9 @@ export class AuditState {
     if (this.expandAll) {
       details.push({ text: styleFg("expanded", 36, color), priority: 40 });
     }
+    if (this.readOnly) {
+      details.push({ text: styleFg("read-only", 36, color), priority: 100 });
+    }
     const statusRow = this.footerStatusRow(details, width, color);
     if (!twoRow) return [statusRow];
     return [statusRow, footerHintLine(MAIN_FOOTER_HINTS, width, color)];
@@ -1110,8 +1119,8 @@ export class AuditState {
     return args === undefined ? undefined : styleDim(`  ${args}`, color);
   }
 
-  private errorPreviewLine(entry: AuditCallEntry, color: boolean): string | undefined {
-    if (entry.status !== "error") return undefined;
+  private statusPreviewLine(entry: AuditCallEntry, color: boolean): string | undefined {
+    if (entry.status !== "error" && entry.status !== "blocked") return undefined;
     const preview = sanitizeInline(entry.resultPreview ?? "");
     if (preview.length === 0) return undefined;
     return styleDim(`  ${preview}`, color);
@@ -1161,7 +1170,11 @@ export class AuditState {
     if (summary.length > 0) left += ` ${summary}`;
     const badge = this.badgeFor(entry, now, color);
     const lines = [pinRight(left, badge, width)];
-    if (!expanded) return lines;
+    if (!expanded) {
+      const preview = this.statusPreviewLine(entry, color);
+      if (preview !== undefined) lines.push(preview);
+      return lines;
+    }
     const budget = lineBudget(maxLines);
     const argsLine = this.expandedArgsLine(entry, color);
     if (argsLine !== undefined && lines.length < budget) lines.push(argsLine);
@@ -1214,7 +1227,7 @@ export class AuditState {
           )
         );
       } else {
-        const preview = this.errorPreviewLine(entry, color);
+        const preview = this.statusPreviewLine(entry, color);
         if (preview !== undefined) lines.push(preview);
       }
       return lines;
@@ -1249,7 +1262,7 @@ export class AuditState {
           )
         );
       } else {
-        const preview = this.errorPreviewLine(entry, color);
+        const preview = this.statusPreviewLine(entry, color);
         if (preview !== undefined) lines.push(preview);
       }
     }
@@ -1278,7 +1291,7 @@ export class AuditState {
         lines[last] = truncateToWidth(`${lines[last] ?? ""} …`, width, "…", false);
       }
       lines[0] = pinRight(lines[0] ?? "", badge, width);
-      const preview = this.errorPreviewLine(entry, color);
+      const preview = this.statusPreviewLine(entry, color);
       if (preview !== undefined) lines.push(preview);
       return lines;
     }
@@ -1385,6 +1398,7 @@ export interface AuditTuiOptions {
   events: DaemonEventBus;
   deviceName?: string;
   workspaceRoots?: readonly string[];
+  readOnly?: boolean;
   color?: boolean;
   onTogglePause: () => void;
   onKillCall: (callId: string) => void;
@@ -1578,6 +1592,7 @@ export class AuditTui {
     if (options.workspaceRoots !== undefined) {
       this.state.workspaceRoots = [...options.workspaceRoots];
     }
+    if (options.readOnly !== undefined) this.state.readOnly = options.readOnly;
     const terminal = new ProcessTerminal();
     this.tui = new TuiMainScreen(terminal);
     this.tui.setClearOnShrink(true);
@@ -1720,26 +1735,59 @@ export class AuditTui {
   }
 }
 
+export interface PlainLogOptions {
+  readOnly?: boolean;
+  workspaceRoots?: readonly string[];
+  auditLogPath?: string;
+}
+
 /** Clean one-line stdout logger used when the TUI is unavailable or --plain is set. */
 export function attachPlainLog(
   bus: DaemonEventBus,
-  write: (line: string) => void = (line) => console.log(line)
+  write: (line: string) => void = (line) => console.log(line),
+  options: PlainLogOptions = {}
 ): () => void {
-  const pending = new Map<string, string>();
+  const stamp = (): string => `[${formatClock(Date.now())}]`;
+  if (options.readOnly !== undefined) {
+    write(
+      options.readOnly
+        ? `${stamp()} read-only mode (blocked: ${READ_ONLY_BLOCKED_TOOLS.join(", ")})`
+        : `${stamp()} read-write mode (all tools enabled)`
+    );
+  }
+  if (options.workspaceRoots !== undefined && options.workspaceRoots.length > 0) {
+    const roots = options.workspaceRoots.map((root) => sanitizeInline(root)).join(", ");
+    write(`${stamp()} workspace ${roots}`);
+  }
+  if (options.auditLogPath !== undefined) {
+    write(`${stamp()} audit log ${sanitizeInline(options.auditLogPath)}`);
+  }
+
+  const pending = new Map<string, { tool: string; summary: string }>();
   const offStart = bus.on("tool:start", (event) => {
-    pending.set(event.callId, event.summary);
+    pending.set(event.callId, { tool: event.tool, summary: event.summary });
   });
   const offEnd = bus.on("tool:end", (event) => {
-    const summary = pending.get(event.callId) ?? "";
+    const started = pending.get(event.callId);
     pending.delete(event.callId);
     const icon = event.status === "ok" ? "✓" : "✗";
-    const duration =
-      event.status === "blocked" ? "BLOCKED" : formatDuration(event.durationMs);
-    const suffix = summary.length > 0 ? ` ${sanitizeInline(summary)}` : "";
-    write(`[${formatClock(Date.now())}] ${icon} ${event.status}${suffix} ${duration}`);
+    const duration = formatDuration(event.durationMs);
+    const summary = started?.summary ?? "";
+    const target = [started?.tool, summary].filter((part) => part && part.length > 0).join(" ");
+    const suffix = target.length > 0 ? ` ${sanitizeInline(target)}` : "";
+    const rawReason =
+      event.status === "blocked" || event.status === "error"
+        ? sanitizeInline(event.resultPreview ?? "")
+        : "";
+    const reason =
+      rawReason.length > 160 ? `${rawReason.slice(0, 157)}...` : rawReason;
+    const reasonSuffix = reason.length > 0 ? ` — ${reason}` : "";
+    write(
+      `${stamp()} ${icon} ${event.status}${suffix}${reasonSuffix} ${duration}`
+    );
   });
   const offPaused = bus.on("daemon:paused", (event) => {
-    write(`[${formatClock(Date.now())}] ${event.paused ? "paused" : "resumed"} daemon`);
+    write(`${stamp()} ${event.paused ? "paused" : "resumed"} daemon`);
   });
   return () => {
     offStart();

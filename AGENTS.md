@@ -123,7 +123,7 @@ packages/
     wrangler.jsonc          Worker config, bindings, production MCP_RESOURCE.
   cli/
     src/index.ts            CLI arg parsing, connect/daemon/logout/status,
-                            TUI/plain mode selection.
+                            TUI/plain/read-only mode selection.
     src/api.ts              Pairing HTTP client, PKCE, origin normalization.
     src/config.ts           device.json credential store (0600, atomic).
     src/events.ts           Typed daemon event bus and tool-call summaries.
@@ -136,7 +136,7 @@ packages/
     src/fs-tools.ts         read/write/edit/ls, workspace confinement, diffs.
     src/search-sessions.ts  find/grep via fd/rg, paging sessions.
     src/truncate.ts         Shared truncation contract and notices.
-    src/policy.ts           Blocked paths/commands, get_config description.
+    src/policy.ts           Read-only flag, blocked paths/commands, get_config.
     src/workspace.ts        Workspace root and cwd resolution.
     test/*.test.ts          Node tests with temp dirs and local WS servers.
   web/
@@ -244,11 +244,15 @@ README.md                   Short overview and quick start.
   or a legacy stateless/connection call invokes the DO's `cancelCall` (kept
   alive with `waitUntil`), and the abort listener is removed in `finally`.
 - CLI daemon (`daemon.ts`): connects with the bearer header, sends `hello`
-  with `capabilities: [...LOCAL_TOOLS]`, answers `ping`, runs `call` messages,
-  and a wire `cancel` invokes `cancelCall(id, reason)` to kill in-flight
+  with `capabilities` (all `LOCAL_TOOLS`, or only read/search/process-inspection
+  tools under `--read-only`), answers `ping`, runs `call` messages, and a wire
+  `cancel` invokes `cancelCall(id, reason)` to kill in-flight
   `exec`/`start_process` and tracked process sessions; reconnects with bounded
   exponential backoff (1s→30s, jitter). 401 and close codes 4001/4002/4003 are
-  fatal; heartbeat timeout and network errors reconnect.
+  fatal; heartbeat timeout and network errors reconnect. Under `--read-only`,
+  `exec`, `write`, `edit`, `start_process`, `send_input`, and `stop_process`
+  are refused before dispatch with `Tool "<name>" is disabled: daemon is
+  running in read-only mode.` and emitted as `blocked`.
 - No chunking yet: frames are single JSON messages; CLI `maxPayload` is
   32 MiB. Large file/command payloads are bounded by tool schemas and
   truncation, not by a chunked envelope.
@@ -267,8 +271,10 @@ README.md                   Short overview and quick start.
   and large command `output` keeps the tail (`[truncated]` marker) rather than
   a small head cap so bounded results still reach `TuiSpool` (16 KiB threshold).
 - `DeviceDaemon.setPaused`/`togglePaused` gate new calls before dispatch: they
-  return `isError: true` with `Daemon paused by user` and stay `blocked` without
-  closing the WebSocket. `cancelCall(callId, reason?)` aborts an active `exec`
+  return `isError: true` with `Daemon paused by user` and stay `blocked`
+  without closing the WebSocket. The `--read-only` gate sits directly after
+  the pause gate for the blocked tool set and classifies its refusals as
+  `blocked` too. `cancelCall(callId, reason?)` aborts an active `exec`
   (SIGTERM, then SIGKILL via `runExec`), aborts/cancels an in-flight
   `start_process` before spawn (or sends SIGTERM to its tracked process
   session), and kills tracked process sessions. `fs-tools.ts` calls
@@ -301,8 +307,15 @@ README.md                   Short overview and quick start.
   `exec`/`start_process`, and `q`/Ctrl+C restores the terminal, stops the
   daemon, and exits 0. Footer:
   `shown/total · device · status · [↑↓/jk] nav [enter] expand [/] filter
-  [p] pause [x] kill [q] quit`. Non-TTY or `--plain` mode uses one-line stdout
-  logs. Daemon console/debug logs are suppressed while the TUI owns the terminal.
+  [p] pause [x] kill [q] quit`; an `expanded` chip appears when all cards are
+  expanded and a high-priority `read-only` chip when the daemon runs with
+  `--read-only`. Collapsed blocked/error cards show the sanitized result reason
+  below the summary. Non-TTY or `--plain` mode uses one-line stdout logs: a
+  startup mode line (`read-only mode (blocked: exec, write, edit,
+  start_process, send_input, stop_process)` or `read-write mode`), workspace
+  roots, and the audit log path, followed by per-call lines that include the
+  tool name and append the sanitized reason for blocked/error calls. Daemon
+  console/debug logs are suppressed while the TUI owns the terminal.
 
 ### MCP tools
 
@@ -342,7 +355,8 @@ listing names/ids. Offline devices return a "start the daemon" message.
   Requires `fd` and `rg` on the device; missing binaries return actionable
   install instructions. Sessions: max 32, 10-minute TTL, default page 100,
   max 1000, result cap 1000.
-- `get_config` — non-secret policy JSON from `policy.ts` (`describePolicy`).
+- `get_config` — non-secret policy JSON from `policy.ts` (`describePolicy`),
+  including `readOnly: true|false`.
 - Shared truncation contract (`truncate.ts`): 2000 lines / 50 KiB, whichever
   first, whole lines except safe oversized single-line handling, with
   continuation notices (`truncateHead` for read/search; `truncateTail` for
@@ -350,7 +364,12 @@ listing names/ids. Offline devices return a "start the daemon" message.
   text, not protocol errors or stack traces.
 - Local policy (`policy.ts`) is defense-in-depth, not a sandbox: default
   blocked command regexes plus `SHELLBRI_BLOCKED_COMMANDS` (one regex per
-  line). `exec` runs with the daemon user's permissions.
+  line). `exec` runs with the daemon user's permissions. `--read-only` is a
+  per-run daemon-level gate (not stored in `device.json`) refusing
+  exec/mutating/process-control tools while leaving read, ls, find, grep,
+  paging/search control, read_process, list_sessions, and get_config available;
+  `policy.readOnly` is reported by `get_config`. `status` also prints the audit
+  log path.
 
 ### Web console
 

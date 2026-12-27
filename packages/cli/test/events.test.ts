@@ -592,6 +592,139 @@ describe("DeviceDaemon events and pause gate", () => {
     await runPromise;
   });
 
+  it("blocks mutating tools and allows read/search tools in read-only mode", async () => {
+    const hellos: Array<Record<string, unknown>> = [];
+    const origin = await startServer((socket) => {
+      socket.on("message", (data) => {
+        const message = JSON.parse(data.toString()) as Record<string, unknown>;
+        if (message.type === "hello") {
+          hellos.push(message);
+          socket.send(
+            JSON.stringify({
+              type: "welcome",
+              protocolVersion: 1,
+              serverTime: new Date().toISOString(),
+            })
+          );
+        }
+      });
+    });
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "shellbri-readonly-"));
+    tempDirs.push(workspace);
+    fs.writeFileSync(path.join(workspace, "note.txt"), "needle\n");
+    const bus = new DaemonEventBus();
+    const ends: ToolEndEvent[] = [];
+    bus.on("tool:end", (event) => ends.push(event));
+
+    const daemon = new DeviceDaemon(deviceConfig(origin, [workspace]), {
+      workspaceRoots: [workspace],
+      readOnly: true,
+      reconnectBaseMs: 20,
+      reconnectMaxMs: 100,
+      log: () => undefined,
+      errorLog: () => undefined,
+      events: bus,
+    });
+    const runPromise = daemon.run();
+    await waitFor(() => hellos.length === 1);
+    expect(hellos[0]).toMatchObject({ type: "hello", protocolVersion: 1 });
+    expect(new Set(hellos[0]!.capabilities as string[])).toEqual(
+      new Set([
+        "read",
+        "ls",
+        "find",
+        "grep",
+        "get_more_results",
+        "stop_search",
+        "read_process",
+        "list_sessions",
+        "get_config",
+      ])
+    );
+
+    const socket = sockets[0]!;
+    const queue = messageQueue(socket);
+    const blockedCalls: Array<{ tool: string; args: Record<string, unknown> }> = [
+      { tool: "exec", args: { command: "printf nope" } },
+      { tool: "write", args: { path: "new.txt", content: "nope" } },
+      {
+        tool: "edit",
+        args: {
+          path: "note.txt",
+          edits: [{ oldText: "needle", newText: "changed" }],
+        },
+      },
+      { tool: "start_process", args: { command: "printf nope" } },
+      { tool: "send_input", args: { sessionId: "missing", input: "nope" } },
+      { tool: "stop_process", args: { sessionId: "missing" } },
+    ];
+    for (const { tool, args } of blockedCalls) {
+      const callId = `readonly-blocked-${tool}`;
+      socket.send(
+        JSON.stringify({ type: "call", id: callId, tool, args, deadlineMs: 5000 })
+      );
+      const message = await queue.next(
+        (candidate) => candidate.type === "result" && candidate.id === callId
+      );
+      expect(message).toMatchObject({ type: "result", id: callId, ok: true });
+      expect((message.result as { isError?: boolean }).isError).toBe(true);
+      expect(resultText(message)).toBe(
+        `Tool "${tool}" is disabled: daemon is running in read-only mode.`
+      );
+    }
+    await waitFor(() => ends.length === blockedCalls.length);
+    expect(ends.map((event) => event.status)).toEqual(
+      blockedCalls.map(() => "blocked")
+    );
+    expect(fs.existsSync(path.join(workspace, "new.txt"))).toBe(false);
+    expect(fs.readFileSync(path.join(workspace, "note.txt"), "utf8")).toBe("needle\n");
+
+    const allowedCalls: Array<{
+      tool: string;
+      args: Record<string, unknown>;
+      expected: string;
+    }> = [
+      { tool: "read", args: { path: "note.txt" }, expected: "needle" },
+      { tool: "ls", args: { path: "." }, expected: "note.txt" },
+      { tool: "find", args: { pattern: "*.txt" }, expected: "note.txt" },
+      { tool: "grep", args: { pattern: "needle" }, expected: "note.txt" },
+    ];
+    for (const { tool, args, expected } of allowedCalls) {
+      const callId = `readonly-allowed-${tool}`;
+      socket.send(
+        JSON.stringify({ type: "call", id: callId, tool, args, deadlineMs: 5000 })
+      );
+      const message = await queue.next(
+        (candidate) => candidate.type === "result" && candidate.id === callId
+      );
+      expect((message.result as { isError?: boolean }).isError).not.toBe(true);
+      expect(resultText(message)).toContain(expected);
+    }
+
+    socket.send(
+      JSON.stringify({
+        type: "call",
+        id: "readonly-config",
+        tool: "get_config",
+        args: {},
+        deadlineMs: 5000,
+      })
+    );
+    const configMessage = await queue.next(
+      (candidate) => candidate.type === "result" && candidate.id === "readonly-config"
+    );
+    expect((configMessage.result as { isError?: boolean }).isError).not.toBe(true);
+    const config = JSON.parse(resultText(configMessage)) as { readOnly?: boolean };
+    expect(config.readOnly).toBe(true);
+    await waitFor(() => ends.length === blockedCalls.length + allowedCalls.length + 1);
+    expect(
+      ends.slice(blockedCalls.length).every((event) => event.status === "ok")
+    ).toBe(true);
+
+    daemon.stop();
+    await runPromise;
+  });
+
   it("handles wire cancel for an active exec call and tracked process sessions", async () => {
     const origin = await startWelcomeServer();
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "shellbri-wire-cancel-"));

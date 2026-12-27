@@ -96,20 +96,38 @@ Completed, blocked, and failed calls are also appended as JSONL to
 `<config-dir>/audit.jsonl` (`0o600`) with `timestamp`, `tool`, `summary`,
 `status`, and `durationMs`. Raw args, output, and device credentials are never
 written there. Pass `--plain` (or run without a TTY) to disable the TUI and get
-one-line stdout logs instead.
+one-line stdout logs instead. Plain mode prints a startup line with the active
+mode (`read-only` or `read-write`), workspace roots, and audit log path; each
+call line includes the tool name, and blocked/error lines append the result
+reason so read-only refusals are self-explanatory. The TUI also shows the
+sanitized reason under collapsed blocked cards and keeps a `read-only` badge in
+the footer even on narrow layouts.
+
+Pass `--read-only` to `connect` or `daemon` to serve only read/search tools.
+In that mode `exec`, `write`, `edit`, `start_process`, `send_input`, and
+`stop_process` are refused immediately with `Tool "<name>" is disabled: daemon
+is running in read-only mode.` and stay marked `BLOCKED`; `read`, `ls`, `find`,
+`grep`, `get_more_results`, `stop_search`, `read_process`, `list_sessions`, and
+`get_config` remain available. The `hello` capabilities advertise only the
+allowed tools, `get_config` reports `"readOnly": true`, and the TUI footer shows
+a `read-only` badge. The flag is per run and is not saved in `device.json`;
+pass it to each `connect` or `daemon` invocation (including after
+`connect --no-daemon`).
 
 Other CLI commands:
 
 ```sh
-node packages/cli/dist/index.js daemon            # reconnect with saved credentials
-node packages/cli/dist/index.js daemon --plain    # one-line logs instead of the TUI
+node packages/cli/dist/index.js daemon                 # reconnect with saved credentials
+node packages/cli/dist/index.js daemon --plain         # one-line logs instead of the TUI
+node packages/cli/dist/index.js daemon --read-only     # refuse exec and mutating tools
 node packages/cli/dist/index.js status
-node packages/cli/dist/index.js logout            # revoke the device and remove credentials
-node packages/cli/dist/index.js connect --force   # pair a new device
+node packages/cli/dist/index.js logout                 # revoke the device and remove credentials
+node packages/cli/dist/index.js connect --force        # pair a new device
+node packages/cli/dist/index.js connect --read-only    # pair and serve read-only
 ```
 
 `logout` revokes the device on the server and removes the local credential.
-`status` never prints the credential. The published equivalents are
+`status` never prints the credential and shows the audit log path. The published equivalents are
 `npx @shellbri/cli connect`, `npx @shellbri/cli daemon`,
 `npx @shellbri/cli status`, and `npx @shellbri/cli logout`.
 
@@ -137,8 +155,9 @@ can call the device tools:
   concurrent `write`/`edit` calls to the same canonical path are serialized
   in-process. `edit` takes an `edits[]` batch of exact, unique, non-overlapping
   replacements and returns a unified diff plus the first changed line.
-- `get_config` — non-secret daemon policy: workspace roots, blocked paths,
-  blocked command patterns, and a reminder that `exec` is not sandboxed.
+- `get_config` — non-secret daemon policy: workspace roots, `readOnly` mode,
+  blocked paths, blocked command patterns, and a reminder that `exec` is not
+  sandboxed.
 - `find` / `grep` — search with `fd`/`ripgrep` (respects `.gitignore`). They
   return a bounded first page plus a `sessionId`; use `get_more_results` to
   page and `stop_search` to cancel. Both binaries must be installed on the
@@ -148,7 +167,8 @@ Local policy is defense-in-depth, not an OS sandbox: file tools stay inside the
 workspace roots and refuse the daemon config dir and common credential dirs
 (`~/.ssh`, `~/.aws`, etc.); `exec`/`start_process` refuse a small default list
 of catastrophic commands (extend with `SHELLBRI_BLOCKED_COMMANDS`, one regex per
-line).
+line). Starting the daemon with `--read-only` additionally blocks all exec and
+mutating/process-control tools at the daemon gate.
 
 Exactly one online device is used automatically, or pass `device` with a name or
 id when several are online. `exec` runs with the daemon user's permissions (not

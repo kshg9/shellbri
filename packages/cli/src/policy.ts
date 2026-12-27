@@ -9,11 +9,23 @@ import { configDir } from "./config.js";
  */
 export interface Policy {
   workspaceRoots: string[];
+  /** When true, exec and mutating/process-control tools are refused. */
+  readOnly: boolean;
   /** Directories that file tools refuse to read or write. */
   blockedPaths: string[];
   /** Regex patterns that exec/start_process refuse to run. */
   blockedCommands: string[];
 }
+
+/** Tool names refused when the daemon runs in read-only mode. */
+export const READ_ONLY_BLOCKED_TOOLS = [
+  "exec",
+  "write",
+  "edit",
+  "start_process",
+  "send_input",
+  "stop_process",
+] as const;
 
 const DEFAULT_BLOCKED_COMMANDS = [
   // rm -rf / or rm -rf /*
@@ -34,7 +46,10 @@ function realOrResolved(target: string): string {
 }
 
 /** Builds the daemon policy from workspace roots, the config dir, and env. */
-export function buildPolicy(workspaceRoots: string[]): Policy {
+export function buildPolicy(
+  workspaceRoots: string[],
+  options: { readOnly?: boolean } = {}
+): Policy {
   const blocked = new Set<string>();
   blocked.add(realOrResolved(configDir()));
   const home = os.homedir();
@@ -61,6 +76,7 @@ export function buildPolicy(workspaceRoots: string[]): Policy {
 
   return {
     workspaceRoots,
+    readOnly: options.readOnly ?? false,
     blockedPaths: [...blocked],
     blockedCommands: [...DEFAULT_BLOCKED_COMMANDS, ...extraPatterns],
   };
@@ -85,6 +101,7 @@ export function describePolicy(policy: Policy): string {
   return JSON.stringify(
     {
       workspaceRoots: policy.workspaceRoots,
+      readOnly: policy.readOnly,
       blockedPaths: policy.blockedPaths,
       blockedCommands: policy.blockedCommands,
       note: "exec and start_process run with the daemon user's permissions. This policy is defense-in-depth, not an OS sandbox.",

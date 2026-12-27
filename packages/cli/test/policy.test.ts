@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildPolicy, checkCommand } from "../src/policy.js";
+import { buildPolicy, checkCommand, describePolicy } from "../src/policy.js";
 import { readFile, writeFile } from "../src/fs-tools.js";
 import { runExec } from "../src/exec.js";
 import { startProcess } from "../src/process-sessions.js";
@@ -33,6 +33,13 @@ describe("local policy", () => {
     expect(checkCommand(policy.blockedCommands, "mkfs.ext4 /dev/sda1")).not.toBeNull();
     expect(checkCommand(policy.blockedCommands, "rm -rf ./build")).toBeNull();
     expect(checkCommand(policy.blockedCommands, "echo hello")).toBeNull();
+  });
+
+  it("includes readOnly in the get_config policy description", () => {
+    expect(buildPolicy([root]).readOnly).toBe(false);
+    const policy = buildPolicy([root], { readOnly: true });
+    expect(policy.readOnly).toBe(true);
+    expect(JSON.parse(describePolicy(policy))).toMatchObject({ readOnly: true });
   });
 
   it("blocks file access to policy-protected directories", async () => {

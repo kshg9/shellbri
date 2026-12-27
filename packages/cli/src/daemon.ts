@@ -61,7 +61,12 @@ import {
   startProcess,
   stopProcess,
 } from "./process-sessions.js";
-import { buildPolicy, describePolicy, type Policy } from "./policy.js";
+import {
+  READ_ONLY_BLOCKED_TOOLS,
+  buildPolicy,
+  describePolicy,
+  type Policy,
+} from "./policy.js";
 import type { DeviceToServerMessage } from "@shellbri/protocol";
 import { z } from "zod";
 
@@ -91,6 +96,12 @@ export const LOCAL_TOOLS = [
 ] as const;
 export type LocalToolName = (typeof LOCAL_TOOLS)[number];
 
+const READ_ONLY_BLOCKED_SET = new Set<string>(READ_ONLY_BLOCKED_TOOLS);
+
+const READ_ONLY_ALLOWED_TOOLS = LOCAL_TOOLS.filter(
+  (tool) => !READ_ONLY_BLOCKED_SET.has(tool)
+);
+
 function invalidArgs(
   tool: string,
   error: z.ZodError
@@ -110,6 +121,8 @@ export class FatalDaemonError extends Error {
 
 export interface DaemonOptions {
   workspaceRoots: string[];
+  /** Block exec and mutating/process-control tools; advertise only reads. */
+  readOnly?: boolean;
   /** Base delay for the first reconnect; doubles up to reconnectMaxMs. */
   reconnectBaseMs?: number;
   reconnectMaxMs?: number;
@@ -169,7 +182,8 @@ function isBlockedMessage(text: string): boolean {
   return (
     /blocked by (?:local )?policy/i.test(text) ||
     /refusing to touch the daemon credential file/i.test(text) ||
-    /daemon paused by user/i.test(text)
+    /daemon paused by user/i.test(text) ||
+    /read-only mode/i.test(text)
   );
 }
 
@@ -222,6 +236,7 @@ export class DeviceDaemon {
     const defaultErrorLog = (line: string): void => console.error(line);
     this.options = {
       workspaceRoots: options.workspaceRoots,
+      readOnly: options.readOnly ?? false,
       reconnectBaseMs: options.reconnectBaseMs ?? 1_000,
       reconnectMaxMs: options.reconnectMaxMs ?? 30_000,
       debug: options.debug ?? false,
@@ -230,7 +245,9 @@ export class DeviceDaemon {
       errorLog: options.errorLog ?? defaultErrorLog,
       events: this.events,
     };
-    this.policy = buildPolicy(this.options.workspaceRoots);
+    this.policy = buildPolicy(this.options.workspaceRoots, {
+      readOnly: this.options.readOnly,
+    });
     this.log = this.options.log;
     this.errorLog = this.options.errorLog;
     this.debug = this.options.debug
@@ -378,7 +395,9 @@ export class DeviceDaemon {
           arch: process.arch,
           cliVersion: this.options.cliVersion ?? "0.1.0",
           workspaceRoots: this.options.workspaceRoots,
-          capabilities: [...LOCAL_TOOLS],
+          capabilities: this.options.readOnly
+            ? [...READ_ONLY_ALLOWED_TOOLS]
+            : [...LOCAL_TOOLS],
         } satisfies HelloMessage);
         this.debug("socket open; hello sent");
       });
@@ -481,6 +500,16 @@ export class DeviceDaemon {
 
     if (this.paused) {
       const result = textToolResult("Daemon paused by user", true);
+      this.emitToolEnd(call.id, call.tool, startedAt, result);
+      this.send(ws, { type: "result", id: call.id, ok: true, result } satisfies ResultMessage);
+      return;
+    }
+
+    if (this.options.readOnly && READ_ONLY_BLOCKED_SET.has(call.tool)) {
+      const result = textToolResult(
+        `Tool "${call.tool}" is disabled: daemon is running in read-only mode.`,
+        true
+      );
       this.emitToolEnd(call.id, call.tool, startedAt, result);
       this.send(ws, { type: "result", id: call.id, ok: true, result } satisfies ResultMessage);
       return;
