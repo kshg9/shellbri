@@ -14,6 +14,7 @@ import {
   formatWorkspaceForFooter,
   resolveEditorCommand,
 } from "../src/tui.js";
+import { previewTailText } from "../src/tui-spool.js";
 import type { ToolStartEvent } from "../src/events.js";
 
 function start(
@@ -171,6 +172,8 @@ describe("AuditState Pi-style card rendering", () => {
       durationMs: 12,
       resultPreview: "hello exit: 0",
       output: "hello\nexit: 0\n",
+      exitCode: 0,
+      exitLabel: "exit 0",
     });
     state.applyToolStart(start("2", "read", "/etc/passwd", 2_000, { path: "/etc/passwd" }));
     state.applyToolEnd({
@@ -273,6 +276,8 @@ describe("AuditState Pi-style card rendering", () => {
       durationMs: 8,
       resultPreview: "command failed",
       output: "stderr text\nexit: 1\n",
+      exitCode: 1,
+      exitLabel: "exit 1",
     });
     const plain = render(state, 60, 10, false);
     const rowIndex = plain.findIndex((line) => line.includes("$ bad"));
@@ -385,7 +390,7 @@ describe("AuditState Pi-style card rendering", () => {
 });
 
 describe("AuditState expansion and pager", () => {
-  it("expands the selected card inline with full command and up to 30 output lines, then collapses", () => {
+  it("expands the selected card inline with full command and tail output lines, then collapses", () => {
     const state = new AuditState();
     const command = "echo 1\necho 2\necho 3\necho 4";
     const output = Array.from({ length: 40 }, (_, index) => `out ${index}`).join("\n");
@@ -405,18 +410,18 @@ describe("AuditState expansion and pager", () => {
     // Full command lines are visible.
     expect(expanded.some((line) => line.includes("echo 3"))).toBe(true);
     expect(expanded.some((line) => line.includes("echo 4"))).toBe(true);
-    // Output is capped to fit the screen (accounting for the 2-row footer, hairline, and card padding).
-    expect(expanded.some((line) => line.includes("out 0"))).toBe(true);
-    expect(expanded.some((line) => line.includes("out 9"))).toBe(true);
-    expect(expanded.some((line) => line.includes("out 10"))).toBe(false);
-    expect(expanded.some((line) => line.includes("… 30 more lines"))).toBe(true);
+    // Output is capped to fit the screen and shows the latest/lower lines.
+    expect(expanded.some((line) => line.includes("out 30"))).toBe(true);
+    expect(expanded.some((line) => line.includes("out 39"))).toBe(true);
+    expect(expanded.some((line) => line.includes("out 29"))).toBe(false);
+    expect(expanded.some((line) => line.includes("… 30 earlier lines (z pager)"))).toBe(true);
     for (const line of expanded) expect(visibleWidth(line)).toBeLessThanOrEqual(60);
 
     component.handleInput("\r");
     expect(state.expandedId).toBeNull();
     const collapsed = [...component.render(60)];
     expect(collapsed.some((line) => line.includes("echo 4"))).toBe(false);
-    expect(collapsed.some((line) => line.includes("out 0"))).toBe(false);
+    expect(collapsed.some((line) => line.includes("out 39"))).toBe(false);
   });
 
   it("auto-collapses the expanded card when j/k or arrows move selection in compact mode", () => {
@@ -601,27 +606,167 @@ describe("AuditState expansion and pager", () => {
 
     component.handleInput("z");
     expect(state.pagerOpen).toBe(true);
+    // Command pagers open at the tail and show the latest output lines.
     const first = [...component.render(80)];
-    expect(first[0]).toContain("exec");
-    expect(first[1]).toContain("$ echo many");
-    expect(first[first.length - 2]).toContain("pager · L1-17/42");
+    expect(first[0]).toContain("out 23");
+    expect(first[first.length - 2]).toContain("pager · L26-42/42");
     expect(first[first.length - 1]).toBe("jk scroll · ^d/^u page · ^g edit · esc back");
     expect(first[first.length - 3]).toBe("─".repeat(80));
-    expect(first.some((line) => line.includes("out 0"))).toBe(true);
-    expect(first.some((line) => line.includes("out 39"))).toBe(false);
+    expect(first.some((line) => line.includes("out 23"))).toBe(true);
+    expect(first.some((line) => line.includes("out 39"))).toBe(true);
+    expect(first.some((line) => line.includes("out 22"))).toBe(false);
 
-    component.handleInput("j");
+    // Scrolling up holds position (stops following) without moving selection.
+    component.handleInput("k");
     expect(state.selected()?.callId).toBe("1");
     const scrolled = [...component.render(80)];
     expect(scrolled).not.toEqual(first);
+    expect(scrolled.join("\n")).toContain("out 22");
 
     state.scrollPager(1_000);
     const bottom = [...component.render(80)];
-    expect(bottom.some((line) => line.includes("out 39"))).toBe(true);
+    expect(bottom).toEqual(first);
     expect(bottom[bottom.length - 2]).toContain("pager · L26-42/42");
 
     component.handleInput("\x1b");
     expect(state.pagerOpen).toBe(false);
+  });
+
+  it("shows live tail lines in cards and the pager, then switches to the finished spool", () => {
+    const state = new AuditState();
+    state.applyToolStart(start("live", "exec", "node live.js", 1_000, { command: "node live.js" }));
+    const liveChunk = Array.from({ length: 20 }, (_, index) => `out ${40 + index}`).join("\n");
+    state.applyToolOutput({ callId: "live", output: liveChunk, totalLines: 60 });
+
+    state.toggleExpand();
+    const expanded = render(state, 80, 30, false, 1_100).join("\n");
+    expect(expanded).toContain("out 40");
+    expect(expanded).toContain("out 59");
+    expect(expanded).not.toContain("out 39");
+    expect(expanded).toContain("… 40 earlier lines (z pager)");
+    state.toggleExpand();
+
+    state.togglePager();
+    const livePager = [...makeComponent(state, 30).render(80)];
+    expect(livePager.join("\n")).toContain("… 40 earlier lines (live tail)");
+    expect(livePager.join("\n")).toContain("out 59");
+    expect(livePager.join("\n")).not.toContain("out 39");
+    expect(livePager[livePager.length - 2]).toContain("pager · L1-23/23");
+
+    state.applyToolOutput({
+      callId: "live",
+      output: Array.from({ length: 20 }, (_, index) => `out ${41 + index}`).join("\n"),
+      totalLines: 61,
+    });
+    const followed = [...makeComponent(state, 30).render(80)];
+    expect(followed.join("\n")).toContain("out 60");
+    expect(followed.join("\n")).not.toContain("out 40");
+
+    const fullOutput = Array.from({ length: 2500 }, (_, index) => `line ${index}`).join("\n");
+    state.applyToolEnd({
+      callId: "live",
+      status: "ok",
+      durationMs: 50,
+      resultPreview: "ok",
+      output: fullOutput,
+      exitCode: 0,
+      exitLabel: "exit 0",
+    });
+    const entry = state.entries[0]!;
+    expect(entry.outputSpool).toBeDefined();
+    const finished = [...makeComponent(state, 20).render(80)];
+    expect(finished.join("\n")).toContain("line 2499");
+    expect(finished.join("\n")).not.toContain("live tail");
+    expect(finished[finished.length - 2]).toContain("/2502");
+
+    // Finished spool content is cached in AuditState until invalidated.
+    fs.writeFileSync(entry.outputSpool!.path, "changed-tail\n");
+    const cached = [...makeComponent(state, 20).render(80)].join("\n");
+    expect(cached).toContain("line 2499");
+    expect(cached).not.toContain("changed-tail");
+
+    // A new tool:end for the same call invalidates the cache and re-spools.
+    const newOutput = `${"new line\n".repeat(2500)}new-tail\n`;
+    state.applyToolEnd({
+      callId: "live",
+      status: "ok",
+      durationMs: 60,
+      resultPreview: "ok",
+      output: newOutput,
+      exitCode: 0,
+      exitLabel: "exit 0",
+    });
+    const refreshed = [...makeComponent(state, 20).render(80)].join("\n");
+    expect(refreshed).toContain("new-tail");
+    expect(refreshed).not.toContain("line 2499");
+
+    // Re-registering the same call id clears the cache and returns to live mode.
+    state.applyToolStart(start("live", "exec", "node again.js", 2_000, { command: "node again.js" }));
+    state.applyToolOutput({ callId: "live", output: "fresh-live", totalLines: 1 });
+    const restarted = [...makeComponent(state, 20).render(80)].join("\n");
+    expect(restarted).toContain("fresh-live");
+    expect(restarted).not.toContain("new-tail");
+
+    state.togglePager();
+    state.cleanupSpool();
+  });
+
+  it("opens non-command pagers at the top and command pagers at the tail, following while at bottom", () => {
+    const state = new AuditState();
+    state.applyToolStart(start("read-1", "read", "file.txt", 1_000, { path: "file.txt" }));
+    state.applyToolEnd({
+      callId: "read-1",
+      status: "ok",
+      durationMs: 3,
+      resultPreview: "ok",
+      output: Array.from({ length: 40 }, (_, index) => `r${index}`).join("\n"),
+    });
+    state.togglePager();
+    const readPager = render(state, 80, 20, false, 1_100);
+    expect(readPager.join("\n")).toContain("r0");
+    expect(readPager.join("\n")).not.toContain("r39");
+    expect(readPager[readPager.length - 2]).toContain("pager · L1-17/41");
+    state.togglePager();
+
+    state.applyToolStart(start("cmd-1", "exec", "tail", 2_000, { command: "tail" }));
+    state.applyToolOutput({
+      callId: "cmd-1",
+      output: Array.from({ length: 20 }, (_, index) => `out ${40 + index}`).join("\n"),
+      totalLines: 60,
+    });
+    state.togglePager();
+    const bottom = render(state, 80, 20, false, 2_100);
+    expect(bottom.join("\n")).toContain("out 44");
+    expect(bottom.join("\n")).toContain("out 59");
+    expect(bottom[bottom.length - 2]).toContain("pager · L7-23/23");
+
+    // Scrolling up stops following; live updates keep the held position.
+    state.scrollPager(-5);
+    const held = render(state, 80, 20, false, 2_200);
+    expect(held.join("\n")).toContain("out 40");
+    expect(held.join("\n")).not.toContain("out 59");
+    state.applyToolOutput({
+      callId: "cmd-1",
+      output: Array.from({ length: 20 }, (_, index) => `out ${41 + index}`).join("\n"),
+      totalLines: 61,
+    });
+    const stillHeld = render(state, 80, 20, false, 2_300);
+    expect(stillHeld.join("\n")).toContain("out 41");
+    expect(stillHeld.join("\n")).not.toContain("out 60");
+
+    // Returning to the bottom resumes follow mode.
+    state.scrollPager(1_000);
+    const resumed = render(state, 80, 20, false, 2_400);
+    expect(resumed.join("\n")).toContain("out 60");
+    expect(resumed[resumed.length - 2]).toContain("pager · L7-23/23");
+    state.applyToolOutput({
+      callId: "cmd-1",
+      output: Array.from({ length: 20 }, (_, index) => `out ${42 + index}`).join("\n"),
+      totalLines: 62,
+    });
+    const followed = render(state, 80, 20, false, 2_500);
+    expect(followed.join("\n")).toContain("out 61");
+    state.togglePager();
   });
 
   it("invokes the editor handler on ctrl+g without triggering it while filtering", () => {
@@ -889,9 +1034,13 @@ describe("AuditState responsive footer and layout", () => {
     expect(top[33]).toBe("─".repeat(160));
     expect(top[34]!.startsWith(`~${path.sep}Projects${path.sep}pers${path.sep}mcp`)).toBe(true);
     expect(top[34]).toContain("● laptop · online");
-    expect(top[34]!.trimEnd().endsWith("pager · L1-33/42 · ● laptop · online")).toBe(true);
+    expect(top[34]!.trimEnd().endsWith("pager · L10-42/42 · ● laptop · online")).toBe(true);
     expect(top[35]).toBe("[j/k] scroll  [ctrl+d/u] page  [ctrl+g] edit  [esc/z] back");
     for (const line of top) expect(visibleWidth(line)).toBeLessThanOrEqual(160);
+
+    state.scrollPager(-1_000);
+    const upper = render(state, 160, 36, false);
+    expect(upper[34]!.trimEnd().endsWith("pager · L1-33/42 · ● laptop · online")).toBe(true);
 
     state.scrollPager(1_000);
     const bottom = render(state, 160, 36, false);
@@ -936,6 +1085,14 @@ describe("AuditState responsive footer and layout", () => {
     state.exitFilter(true);
     state.togglePager();
     assertValid();
+  });
+});
+
+describe("previewTailText", () => {
+  it("handles slice boundaries landing on a newline", () => {
+    expect(previewTailText("xxxxab\n", 3)).toBe("ab\n");
+    expect(previewTailText("xxxx\nabc", 4)).toBe("abc");
+    expect(previewTailText("abcd\nrest", 5)).toBe("rest");
   });
 });
 
@@ -1013,11 +1170,12 @@ describe("AuditState spooling and editor snapshots", () => {
     expect(entry.diff!.length).toBeLessThanOrEqual(8 * 1024);
     expect(entry.output!.length).toBeLessThanOrEqual(8 * 1024);
 
-    // Pager shows the truncated previews plus a hint to open the editor.
+    // The pager loads the full spooled diff rather than the bounded preview.
     state.togglePager();
     state.scrollPager(100_000);
     const pager = render(state, 100, 30, false, 1_500).join("\n");
-    expect(pager).toContain("more lines (ctrl+g for $EDITOR)");
+    expect(pager).toContain("+diff-tail");
+    expect(pager).not.toContain("more lines (ctrl+g for $EDITOR)");
     state.togglePager();
 
     const snapshot = formatCallSnapshot(entry);
@@ -1028,6 +1186,48 @@ describe("AuditState spooling and editor snapshots", () => {
     const dir = path.dirname(diffSpool.path);
     state.cleanupSpool();
     expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it("keeps tail previews for spooled command output and head previews for other tools", () => {
+    const state = new AuditState();
+    const middle = Array.from(
+      { length: 300 },
+      (_, index) => `middle-${index}-${"x".repeat(80)}`
+    ).join("\n");
+    const fullOutput = `head-marker\n${middle}\ntail-marker\n`;
+
+    state.applyToolStart(start("cmd-spool", "exec", "big", 1_000, { command: "big" }));
+    state.applyToolEnd({
+      callId: "cmd-spool",
+      status: "ok",
+      durationMs: 10,
+      resultPreview: "ok",
+      output: fullOutput,
+      exitCode: 0,
+      exitLabel: "exit 0",
+    });
+    const commandEntry = state.entries[0]!;
+    expect(commandEntry.outputSpool).toBeDefined();
+    expect(commandEntry.outputSpool!.lineCount).toBe(302);
+    expect(fs.readFileSync(commandEntry.outputSpool!.path, "utf8")).toBe(fullOutput);
+    expect(commandEntry.output).toContain("tail-marker");
+    expect(commandEntry.output).not.toContain("head-marker");
+
+    state.applyToolStart(start("read-spool", "read", "big.txt", 2_000, { path: "big.txt" }));
+    state.applyToolEnd({
+      callId: "read-spool",
+      status: "ok",
+      durationMs: 10,
+      resultPreview: "ok",
+      output: fullOutput,
+    });
+    const readEntry = state.entries[1]!;
+    expect(readEntry.outputSpool).toBeDefined();
+    expect(readEntry.outputSpool!.lineCount).toBe(302);
+    expect(readEntry.output).toContain("head-marker");
+    expect(readEntry.output).not.toContain("tail-marker");
+
+    state.cleanupSpool();
   });
 
   it("resolves the external editor from VISUAL, then EDITOR, then platform default", () => {

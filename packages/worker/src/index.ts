@@ -48,15 +48,22 @@ type ResolveResult = { ok: true; device: ResolvedDevice } | { ok: false; message
 async function withDevice(
   user: User | undefined,
   requested: string | undefined,
-  run: (target: { ok: true; device: ResolvedDevice }) => Promise<DeviceToolResult>
+  run: (target: { ok: true; device: ResolvedDevice }, signal?: AbortSignal) => Promise<DeviceToolResult>,
+  signal?: AbortSignal
 ): Promise<DeviceToolResult> {
+  if (signal?.aborted) {
+    return textToolResult("Cancelled: request aborted.", true);
+  }
   if (!user) {
     return textToolResult("Sign in is required to use device tools.", true);
   }
   const target = await resolveOnlineDevice(runtimeEnv, user.id, requested);
   if (!target.ok) return textToolResult(target.message, true);
+  if (signal?.aborted) {
+    return textToolResult("Cancelled: request aborted.", true);
+  }
   try {
-    return await run(target);
+    return await run(target, signal);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return textToolResult(
@@ -141,7 +148,13 @@ async function resolveOnlineDevice(
  * request with the auth info the OAuth layer passed in, so nothing is shared
  * between requests here.
  */
-export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpServer {
+export function createServer({
+  authInfo,
+  waitUntil,
+}: {
+  authInfo?: AuthInfo;
+  waitUntil?: (promise: Promise<unknown>) => void;
+} = {}): McpServer {
   // Icons live next to the web console on the Worker's origin. Clients fetch
   // them without credentials, and the spec expects icon URLs to be same-origin.
   const serverOrigin = new URL(runtimeEnv.MCP_RESOURCE).origin;
@@ -173,6 +186,21 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
     }
   );
   const user = authInfo?.extra?.user as User | undefined;
+  const keepAlive =
+    waitUntil ??
+    ((authInfo?.extra as { waitUntil?: (promise: Promise<unknown>) => void } | undefined)
+      ?.waitUntil);
+  const forward = (
+    target: { ok: true; device: ResolvedDevice },
+    tool: string,
+    args: unknown,
+    timeoutMs: number,
+    signal?: AbortSignal
+  ): Promise<DeviceToolResult> =>
+    callDeviceTool(runtimeEnv, target.device.id, tool, args, timeoutMs, {
+      signal,
+      waitUntil: keepAlive,
+    });
 
   server.registerTool(
     "ping",
@@ -265,15 +293,15 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
         openWorldHint: true,
       },
     },
-    (input) => withDevice(user, input.device, async (target) => {
+    (input, ctx) => withDevice(user, input.device, async (target, signal) => {
       const timeoutMs = input.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS;
-      return callDeviceTool(runtimeEnv, target.device.id, EXEC_TOOL_NAME, {
+      return forward(target, EXEC_TOOL_NAME, {
         command: input.command,
         ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
         timeoutMs,
         ...(input.yieldTimeMs !== undefined ? { yieldTimeMs: input.yieldTimeMs } : {}),
-      }, timeoutMs);
-    })
+      }, timeoutMs, signal);
+    }, ctx.mcpReq.signal)
   );
 
   // Shared device tools: run a command or touch files on a paired machine.
@@ -287,12 +315,12 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: readInputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "read", {
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "read", {
         path: input.path,
         ...(input.offset !== undefined ? { offset: input.offset } : {}),
         ...(input.limit !== undefined ? { limit: input.limit } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS))
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -305,12 +333,12 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: writeInputSchema,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "write", {
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "write", {
         path: input.path,
         content: input.content,
         ...(input.append !== undefined ? { append: input.append } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS))
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -324,11 +352,11 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: editInputSchema,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "edit", {
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "edit", {
         path: input.path,
         edits: input.edits,
-      }, DEFAULT_EXEC_TIMEOUT_MS))
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -340,8 +368,8 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: listDirectoryInputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "ls", { path: input.path }, DEFAULT_EXEC_TIMEOUT_MS))
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "ls", { path: input.path }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -355,11 +383,11 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: findPathsInputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "find", {
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "find", {
         pattern: input.pattern,
         ...(input.searchRoot !== undefined ? { searchRoot: input.searchRoot } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS))
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -374,15 +402,15 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: grepFilesInputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "grep", {
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "grep", {
         pattern: input.pattern,
         ...(input.path !== undefined ? { path: input.path } : {}),
         ...(input.glob !== undefined ? { glob: input.glob } : {}),
         ...(input.ignoreCase !== undefined ? { ignoreCase: input.ignoreCase } : {}),
         ...(input.context !== undefined ? { context: input.context } : {}),
         ...(input.literal !== undefined ? { literal: input.literal } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS))
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -394,11 +422,11 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: getMoreResultsInputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "get_more_results", {
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "get_more_results", {
         sessionId: input.sessionId,
         ...(input.length !== undefined ? { length: input.length } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS))
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -409,10 +437,10 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: stopSearchInputSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "stop_search", {
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "stop_search", {
         sessionId: input.sessionId,
-      }, DEFAULT_EXEC_TIMEOUT_MS))
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -426,11 +454,11 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: startProcessInputSchema,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "start_process", {
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "start_process", {
         command: input.command,
         ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS))
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -443,12 +471,12 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: readProcessInputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "read_process", {
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "read_process", {
         sessionId: input.sessionId,
         ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
         ...(input.waitMs !== undefined ? { waitMs: input.waitMs } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS))
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -461,12 +489,12 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: sendInputInputSchema,
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "send_input", {
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "send_input", {
         sessionId: input.sessionId,
         input: input.input,
         ...(input.newline !== undefined ? { newline: input.newline } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS))
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -478,11 +506,11 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: stopProcessInputSchema,
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "stop_process", {
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "stop_process", {
         sessionId: input.sessionId,
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS))
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -493,8 +521,8 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: listSessionsInputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "list_sessions", {}, DEFAULT_EXEC_TIMEOUT_MS))
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "list_sessions", {}, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   server.registerTool(
@@ -507,8 +535,8 @@ export function createServer({ authInfo }: { authInfo?: AuthInfo } = {}): McpSer
       inputSchema: getConfigInputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    (input) => withDevice(user, input.device, async (target) =>
-      callDeviceTool(runtimeEnv, target.device.id, "get_config", {}, DEFAULT_EXEC_TIMEOUT_MS))
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "get_config", {}, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   return server;
@@ -591,7 +619,10 @@ const oauthProvider = new OAuthProvider<Env>({
             scopes: auth.scope,
             ...(auth.expiresAt !== undefined ? { expiresAt: auth.expiresAt } : {}),
             resource: new URL(auth.audience),
-            ...(props ? { extra: { user: props } } : {}),
+            extra: {
+              ...(props ? { user: props } : {}),
+              waitUntil: (promise: Promise<unknown>) => ctx.waitUntil(promise),
+            },
           }
         : undefined;
 

@@ -163,4 +163,49 @@ describe("fs tools", () => {
     expect(result.isError).not.toBe(true);
     expect(text(result)).toContain("empty");
   });
+
+  it("serializes concurrent edits to the same path", async () => {
+    fs.writeFileSync(path.join(root, "shared.txt"), "alpha\nbeta\n");
+    const [first, second] = await Promise.all([
+      editFile(
+        { path: "shared.txt", edits: [{ oldText: "alpha", newText: "ALPHA" }] },
+        ctx
+      ),
+      editFile(
+        { path: "./shared.txt", edits: [{ oldText: "beta", newText: "BETA" }] },
+        ctx
+      ),
+    ]);
+    expect(first.isError).not.toBe(true);
+    expect(second.isError).not.toBe(true);
+    expect(fs.readFileSync(path.join(root, "shared.txt"), "utf8")).toBe("ALPHA\nBETA\n");
+  });
+
+  it("serializes concurrent appends and write/edit combinations on the same path", async () => {
+    fs.writeFileSync(path.join(root, "log.txt"), "base\nvalue\n");
+    const [append, edit] = await Promise.all([
+      writeFile({ path: "log.txt", content: "appended\n", append: true }, ctx),
+      editFile(
+        { path: "log.txt", edits: [{ oldText: "value", newText: "VALUE" }] },
+        ctx
+      ),
+    ]);
+    expect(append.isError).not.toBe(true);
+    expect(edit.isError).not.toBe(true);
+    expect(fs.readFileSync(path.join(root, "log.txt"), "utf8")).toBe(
+      "base\nVALUE\nappended\n"
+    );
+
+    await writeFile({ path: "burst.txt", content: "" }, ctx);
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, index) =>
+        writeFile({ path: "burst.txt", content: `line-${index}\n`, append: true }, ctx)
+      )
+    );
+    for (const result of results) expect(result.isError).not.toBe(true);
+    const lines = fs.readFileSync(path.join(root, "burst.txt"), "utf8").trim().split("\n");
+    expect(new Set(lines).size).toBe(20);
+    expect(lines).toContain("line-0");
+    expect(lines).toContain("line-19");
+  });
 });

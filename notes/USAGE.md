@@ -75,10 +75,15 @@ and freezes the view when you navigate up:
 - `Up`/`Down` or `k`/`j` — always move the selection through the stream;
   re-enter auto-tail at the newest call.
 - `Enter` — expand or collapse the selected card inline (full command plus up
-  to 30 lines of output, or a colored unified diff for `edit`/`write`). It
+  to 30 lines of output, or a colored unified diff for `edit`/`write`). Command
+  cards show the latest/lower output lines with a `… N earlier lines (z pager)`
+  hint at the top; other cards show the start with a remaining-lines hint. It
   does not take over `j`/`k`.
 - `z` — open a read-only pager for the selected card's full output/diff
-  (`j`/`k` scroll, `Ctrl+D`/`Ctrl+U` page, `Esc`/`z` back to the stream).
+  (`j`/`k` scroll, `Ctrl+D`/`Ctrl+U` page, `Esc`/`z` back to the stream). It
+  opens command cards at the tail and follows live output while at the bottom
+  (holding position once you scroll up); running commands use a bounded live
+  tail buffer, and finished cards read the full spool file.
 - `/` — live filter by tool, path, command, `blocked`, or `error`. `Esc` clears
   and exits filter mode; `Enter` keeps the filter.
 - `p` — pause or resume the daemon. While paused, new calls fail immediately
@@ -116,15 +121,22 @@ can call the device tools:
 
 - `exec` — run a shell command on one of your paired devices. If it is still
   running after `yieldTimeMs` (default 10s), it returns a `sessionId` instead of
-  blocking; full output is spooled to a file on the device.
+  blocking; full output is spooled to a file on the device. Bounded results keep
+  the tail, with the exit/timed-out/cancelled line at the top and an
+  `[earlier output truncated; …; full log: <path>]` notice when earlier output
+  was dropped.
 - `start_process` / `read_process` / `send_input` / `stop_process` /
   `list_sessions` — persistent process sessions for REPLs and long-running jobs.
-  `read_process` uses an opaque cursor so output is neither lost nor duplicated.
+  Up to 32 process sessions can exist at once; finished ones are evicted
+  oldest-first, and starting another while all 32 are running returns a clear
+  error. `read_process` uses an opaque cursor so output is neither lost nor
+  duplicated.
 - `read` / `write` / `edit` / `ls` — work with files inside a device's
   workspace. `read` pages by 1-based line `offset` and returns a continuation
-  notice when more lines remain. `write` supports `append` and atomic replace.
-  `edit` takes an `edits[]` batch of exact, unique, non-overlapping replacements
-  and returns a unified diff plus the first changed line.
+  notice when more lines remain. `write` supports `append` and atomic replace;
+  concurrent `write`/`edit` calls to the same canonical path are serialized
+  in-process. `edit` takes an `edits[]` batch of exact, unique, non-overlapping
+  replacements and returns a unified diff plus the first changed line.
 - `get_config` — non-secret daemon policy: workspace roots, blocked paths,
   blocked command patterns, and a reminder that `exec` is not sandboxed.
 - `find` / `grep` — search with `fd`/`ripgrep` (respects `.gitignore`). They

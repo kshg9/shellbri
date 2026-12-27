@@ -5,10 +5,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
 import type { DeviceConfig } from "../src/config.js";
-import { DeviceDaemon } from "../src/daemon.js";
+import { appendRollingTail, DeviceDaemon } from "../src/daemon.js";
 import {
   DaemonEventBus,
   type ToolEndEvent,
+  type ToolOutputEvent,
   type ToolStartEvent,
 } from "../src/events.js";
 import { getProcessSession } from "../src/process-sessions.js";
@@ -141,6 +142,17 @@ describe("DaemonEventBus", () => {
     bus.on("daemon:paused", (event) => seen.push(event.paused));
     expect(() => bus.emit("daemon:paused", { paused: true })).not.toThrow();
     expect(seen).toEqual([true]);
+  });
+});
+
+describe("appendRollingTail", () => {
+  it("drops a leading partial line at the slice boundary", () => {
+    expect(appendRollingTail("abcd", "\nrest", 5)).toBe("rest");
+  });
+
+  it("keeps content when the slice boundary ends on a newline", () => {
+    expect(appendRollingTail("", "xxxxab\n", 3)).toBe("ab\n");
+    expect(appendRollingTail("", "xxxx\nabc", 4)).toBe("abc");
   });
 });
 
@@ -372,6 +384,306 @@ describe("DeviceDaemon events and pause gate", () => {
     expect(session?.running).toBe(true);
     expect(daemon.cancelCall("call-process")).toBe(true);
     await waitFor(() => session !== undefined && !session.running);
+
+    daemon.stop();
+    await runPromise;
+  });
+
+  it("emits throttled, bounded live output only for an active exec and clears it before tool:end", async () => {
+    const origin = await startWelcomeServer();
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "shellbri-live-"));
+    tempDirs.push(workspace);
+    const bus = new DaemonEventBus();
+    const outputs: ToolOutputEvent[] = [];
+    const ends: ToolEndEvent[] = [];
+    const order: string[] = [];
+    bus.on("tool:output", (event) => {
+      outputs.push(event);
+      order.push("output");
+    });
+    bus.on("tool:end", (event) => {
+      ends.push(event);
+      order.push("end");
+    });
+
+    const daemon = new DeviceDaemon(deviceConfig(origin, [workspace]), {
+      workspaceRoots: [workspace],
+      reconnectBaseMs: 20,
+      reconnectMaxMs: 100,
+      log: () => undefined,
+      errorLog: () => undefined,
+      events: bus,
+    });
+    const runPromise = daemon.run();
+    await waitFor(() => sockets.length === 1);
+    const socket = sockets[0]!;
+    const queue = messageQueue(socket);
+
+    socket.send(
+      JSON.stringify({
+        type: "call",
+        id: "call-live",
+        tool: "exec",
+        args: {
+          command:
+            "node -e \"process.stdout.write('a'.repeat(30000)); setTimeout(() => process.stdout.write('\\nTAIL\\n'), 250)\"",
+          timeoutMs: 5000,
+        },
+        deadlineMs: 5000,
+      })
+    );
+    const result = await queue.next(
+      (message) => message.type === "result" && message.id === "call-live"
+    );
+    expect(resultText(result)).toContain("exit: 0");
+    await waitFor(() => ends.length === 1);
+    const outputCountAtEnd = outputs.length;
+    expect(outputCountAtEnd).toBeGreaterThan(0);
+    for (const event of outputs) {
+      expect(event.callId).toBe("call-live");
+      expect(event.output.length).toBeLessThanOrEqual(24_000);
+      expect(event.output).toBe("a".repeat(24_000));
+      expect(event.totalLines).toBe(1);
+    }
+    expect(order[order.length - 1]).toBe("end");
+    expect(ends[0]).toMatchObject({
+      callId: "call-live",
+      status: "ok",
+      exitCode: 0,
+      exitLabel: "exit 0",
+    });
+    expect(ends[0]!.output).toContain("TAIL");
+    expect(ends[0]!.output!.length).toBeGreaterThan(16 * 1024);
+
+    // The pending throttle timer was cancelled before tool:end, so nothing
+    // fires after the call finished.
+    await new Promise((resolve) => setTimeout(resolve, 180));
+    expect(outputs.length).toBe(outputCountAtEnd);
+
+    daemon.stop();
+    await runPromise;
+  });
+
+  it("does not stream live output for start_process and reports explicit exit metadata for exec", async () => {
+    const origin = await startWelcomeServer();
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "shellbri-no-live-"));
+    tempDirs.push(workspace);
+    const bus = new DaemonEventBus();
+    const outputs: ToolOutputEvent[] = [];
+    const ends: ToolEndEvent[] = [];
+    bus.on("tool:output", (event) => outputs.push(event));
+    bus.on("tool:end", (event) => ends.push(event));
+
+    const daemon = new DeviceDaemon(deviceConfig(origin, [workspace]), {
+      workspaceRoots: [workspace],
+      reconnectBaseMs: 20,
+      reconnectMaxMs: 100,
+      log: () => undefined,
+      errorLog: () => undefined,
+      events: bus,
+    });
+    const runPromise = daemon.run();
+    await waitFor(() => sockets.length === 1);
+    const socket = sockets[0]!;
+    const queue = messageQueue(socket);
+
+    socket.send(
+      JSON.stringify({
+        type: "call",
+        id: "call-proc-live",
+        tool: "start_process",
+        args: {
+          command:
+            "node -e \"process.stdout.write('proc-live'); setTimeout(() => {}, 300)\"",
+        },
+        deadlineMs: 5000,
+      })
+    );
+    const procResult = await queue.next(
+      (message) => message.type === "result" && message.id === "call-proc-live"
+    );
+    const procSessionId = /Started process session ([A-Za-z0-9-]+)/.exec(
+      resultText(procResult)
+    )?.[1];
+    expect(procSessionId).toBeDefined();
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(outputs).toHaveLength(0);
+    await waitFor(() => ends.length === 1);
+    expect(ends[0]).toMatchObject({ callId: "call-proc-live" });
+    expect(ends[0]!.exitCode).toBeUndefined();
+    expect(ends[0]!.exitLabel).toBeUndefined();
+
+    const procSession = getProcessSession(procSessionId!);
+    expect(procSession?.running).toBe(true);
+    expect(daemon.cancelCall("call-proc-live")).toBe(true);
+    await waitFor(() => procSession !== undefined && !procSession.running);
+
+    socket.send(
+      JSON.stringify({
+        type: "call",
+        id: "call-exit3",
+        tool: "exec",
+        args: { command: "sh -c 'exit 3'", timeoutMs: 5000 },
+        deadlineMs: 5000,
+      })
+    );
+    const exitResult = await queue.next(
+      (message) => message.type === "result" && message.id === "call-exit3"
+    );
+    expect(resultText(exitResult)).toContain("exit: 3");
+    await waitFor(() => ends.length === 2);
+    expect(ends[1]).toMatchObject({
+      callId: "call-exit3",
+      status: "error",
+      exitCode: 3,
+      exitLabel: "exit 3",
+    });
+    expect(outputs).toHaveLength(0);
+
+    daemon.stop();
+    await runPromise;
+  });
+
+  it("does not report exit metadata for a yielded exec whose stdout contains an exit line", async () => {
+    const origin = await startWelcomeServer();
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "shellbri-yielded-exit-"));
+    tempDirs.push(workspace);
+    const bus = new DaemonEventBus();
+    const ends: ToolEndEvent[] = [];
+    bus.on("tool:end", (event) => ends.push(event));
+
+    const daemon = new DeviceDaemon(deviceConfig(origin, [workspace]), {
+      workspaceRoots: [workspace],
+      reconnectBaseMs: 20,
+      reconnectMaxMs: 100,
+      log: () => undefined,
+      errorLog: () => undefined,
+      events: bus,
+    });
+    const runPromise = daemon.run();
+    await waitFor(() => sockets.length === 1);
+    const socket = sockets[0]!;
+    const queue = messageQueue(socket);
+
+    socket.send(
+      JSON.stringify({
+        type: "call",
+        id: "call-yielded-exit",
+        tool: "exec",
+        args: {
+          command: "node -e \"console.log('exit: 42'); setTimeout(() => {}, 3000)\"",
+          timeoutMs: 5000,
+          yieldTimeMs: 200,
+        },
+        deadlineMs: 15_000,
+      })
+    );
+    const result = await queue.next(
+      (message) => message.type === "result" && message.id === "call-yielded-exit"
+    );
+    expect(resultText(result)).toContain("Command is still running");
+    expect(resultText(result)).toContain("exit: 42");
+    await waitFor(() => ends.length === 1);
+    expect(ends[0]).toMatchObject({ callId: "call-yielded-exit", status: "ok" });
+    expect(ends[0]!.exitCode).toBeUndefined();
+    expect(ends[0]!.exitLabel).toBeUndefined();
+
+    daemon.stop();
+    await runPromise;
+  });
+
+  it("handles wire cancel for an active exec call and tracked process sessions", async () => {
+    const origin = await startWelcomeServer();
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "shellbri-wire-cancel-"));
+    tempDirs.push(workspace);
+    const bus = new DaemonEventBus();
+    const starts: ToolStartEvent[] = [];
+    const ends: ToolEndEvent[] = [];
+    bus.on("tool:start", (event) => starts.push(event));
+    bus.on("tool:end", (event) => ends.push(event));
+
+    const daemon = new DeviceDaemon(deviceConfig(origin, [workspace]), {
+      workspaceRoots: [workspace],
+      reconnectBaseMs: 20,
+      reconnectMaxMs: 100,
+      log: () => undefined,
+      errorLog: () => undefined,
+      events: bus,
+    });
+    const runPromise = daemon.run();
+    await waitFor(() => sockets.length === 1);
+    const socket = sockets[0]!;
+    const queue = messageQueue(socket);
+
+    socket.send(
+      JSON.stringify({
+        type: "call",
+        id: "call-wire-exec",
+        tool: "exec",
+        args: { command: "sleep 5", timeoutMs: 10_000, yieldTimeMs: 10_000 },
+        deadlineMs: 15_000,
+      })
+    );
+    await waitFor(() => starts.length === 1);
+    socket.send(
+      JSON.stringify({ type: "cancel", id: "call-wire-exec", reason: "server cancelled" })
+    );
+    const cancelled = await queue.next(
+      (message) => message.type === "result" && message.id === "call-wire-exec"
+    );
+    expect(resultText(cancelled)).toContain("Cancelled: server cancelled");
+    await waitFor(() => ends.length === 1);
+    expect(ends[0]).toMatchObject({ callId: "call-wire-exec", status: "error" });
+
+    // An exec that returned a sessionId is tracked and killed by wire cancel.
+    socket.send(
+      JSON.stringify({
+        type: "call",
+        id: "call-wire-session",
+        tool: "exec",
+        args: {
+          command: "node -e \"process.stdout.write('started\\n'); setTimeout(() => {}, 10000)\"",
+          timeoutMs: 10_000,
+          yieldTimeMs: 200,
+        },
+        deadlineMs: 15_000,
+      })
+    );
+    const sessionResult = await queue.next(
+      (message) => message.type === "result" && message.id === "call-wire-session"
+    );
+    const sessionId = /sessionId=([A-Za-z0-9-]+)/.exec(resultText(sessionResult))?.[1];
+    expect(sessionId).toBeDefined();
+    const session = getProcessSession(sessionId!);
+    expect(session?.running).toBe(true);
+    socket.send(
+      JSON.stringify({ type: "cancel", id: "call-wire-session", reason: "stop session" })
+    );
+    await waitFor(() => session !== undefined && !session.running);
+
+    // A start_process session tracked by its call id is also killed by wire cancel.
+    socket.send(
+      JSON.stringify({
+        type: "call",
+        id: "call-wire-start",
+        tool: "start_process",
+        args: { command: "sleep 5" },
+        deadlineMs: 5000,
+      })
+    );
+    const startResult = await queue.next(
+      (message) => message.type === "result" && message.id === "call-wire-start"
+    );
+    const startSessionId = /Started process session ([A-Za-z0-9-]+)/.exec(
+      resultText(startResult)
+    )?.[1];
+    expect(startSessionId).toBeDefined();
+    const startSession = getProcessSession(startSessionId!);
+    expect(startSession?.running).toBe(true);
+    socket.send(
+      JSON.stringify({ type: "cancel", id: "call-wire-start", reason: "stop process" })
+    );
+    await waitFor(() => startSession !== undefined && !startSession.running);
 
     daemon.stop();
     await runPromise;

@@ -20,6 +20,7 @@ import type {
   DaemonEventBus,
   DaemonPausedEvent,
   ToolEndEvent,
+  ToolOutputEvent,
   ToolStartEvent,
   ToolStatus,
   WsStatus,
@@ -73,6 +74,10 @@ export interface AuditCallEntry {
   output?: string;
   diffSpool?: { path: string; lineCount: number };
   outputSpool?: { path: string; lineCount: number };
+  exitCode?: number | undefined;
+  exitLabel?: string | undefined;
+  liveOutput?: string | undefined;
+  liveTotalLines?: number | undefined;
 }
 
 export interface RenderOptions {
@@ -291,14 +296,25 @@ function commandTextFor(entry: AuditCallEntry): string {
   return sanitizeBlock(raw);
 }
 
-function exitCodeFor(entry: AuditCallEntry): number | undefined {
-  const text = entry.output ?? entry.resultPreview ?? "";
-  let code: number | undefined;
-  for (const match of text.matchAll(/\bexit:\s*(-?\d+)/g)) {
-    const parsed = Number.parseInt(match[1] ?? "", 10);
-    if (Number.isFinite(parsed)) code = parsed;
-  }
-  return code;
+function earlierLinesHint(remaining: number, color: boolean): string {
+  return styleDim(`… ${remaining} earlier lines (z pager)`, color);
+}
+
+function limitedCommandLines(
+  source: string[],
+  maxLines: number,
+  color: boolean,
+  totalLines = source.length
+): string[] {
+  if (maxLines <= 0 || source.length === 0) return [];
+  if (source.length <= maxLines && totalLines <= source.length) return source;
+  const keep = Math.max(0, maxLines - 1);
+  const visible = keep === 0 ? [] : source.slice(-keep);
+  const earlier = Math.max(0, totalLines - visible.length);
+  const out: string[] = [];
+  if (earlier > 0) out.push(earlierLinesHint(earlier, color));
+  out.push(...visible);
+  return out.slice(-maxLines);
 }
 
 function diffStatsOf(diff: string): { additions: number; deletions: number } {
@@ -429,6 +445,14 @@ export class AuditState {
   private following = true;
   private pagerCallId: string | null = null;
   private pagerScroll = 0;
+  private pagerFollow = false;
+  private pagerMaxScroll = 0;
+  private pagerCache: {
+    callId: string;
+    kind: "diff" | "output";
+    lines: string[];
+    totalLines: number;
+  } | null = null;
   private readonly spool = new TuiSpool();
 
   get isFollowing(): boolean {
@@ -443,6 +467,11 @@ export class AuditState {
       existing.args = event.args;
       existing.startedAt = event.startedAt;
       existing.status = "running";
+      existing.liveOutput = undefined;
+      existing.liveTotalLines = undefined;
+      existing.exitCode = undefined;
+      existing.exitLabel = undefined;
+      if (this.pagerCache?.callId === event.callId) this.pagerCache = null;
     } else {
       this.entries.push({
         callId: event.callId,
@@ -459,6 +488,13 @@ export class AuditState {
     this.reconcile();
   }
 
+  applyToolOutput(event: ToolOutputEvent): void {
+    const entry = this.entries.find((candidate) => candidate.callId === event.callId);
+    if (!entry || entry.status !== "running") return;
+    entry.liveOutput = event.output;
+    entry.liveTotalLines = event.totalLines;
+  }
+
   applyToolEnd(event: ToolEndEvent): void {
     const entry = this.entries.find((candidate) => candidate.callId === event.callId);
     if (entry) {
@@ -468,6 +504,11 @@ export class AuditState {
       entry.resultPreview = event.resultPreview;
       if (event.diff !== undefined) entry.diff = event.diff;
       if (event.output !== undefined) entry.output = event.output;
+      entry.exitCode = event.exitCode;
+      entry.exitLabel = event.exitLabel;
+      entry.liveOutput = undefined;
+      entry.liveTotalLines = undefined;
+      if (this.pagerCache?.callId === event.callId) this.pagerCache = null;
       this.maybeSpool(entry);
     }
     this.reconcile();
@@ -531,6 +572,9 @@ export class AuditState {
       this.pagerOpen = false;
       this.pagerCallId = null;
       this.pagerScroll = 0;
+      this.pagerFollow = false;
+      this.pagerMaxScroll = 0;
+      this.pagerCache = null;
     }
     const list = this.filtered();
     if (list.length === 0) {
@@ -633,6 +677,9 @@ export class AuditState {
       this.pagerOpen = false;
       this.pagerCallId = null;
       this.pagerScroll = 0;
+      this.pagerFollow = false;
+      this.pagerMaxScroll = 0;
+      this.pagerCache = null;
       return;
     }
     const entry = this.selected();
@@ -640,11 +687,28 @@ export class AuditState {
     this.pagerOpen = true;
     this.pagerCallId = entry.callId;
     this.pagerScroll = 0;
+    this.pagerMaxScroll = 0;
+    this.pagerCache = null;
+    this.pagerFollow = isCommandTool(entry.tool);
   }
 
   scrollPager(delta: number): void {
     if (!this.pagerOpen) return;
-    this.pagerScroll = Math.max(0, this.pagerScroll + delta);
+    const entry =
+      this.pagerCallId !== null
+        ? this.entries.find((candidate) => candidate.callId === this.pagerCallId)
+        : undefined;
+    const command = entry !== undefined && isCommandTool(entry.tool);
+    const base = this.pagerFollow ? this.pagerMaxScroll : this.pagerScroll;
+    // Only leave follow mode when scrolling up actually moves away from the tail.
+    if (command && delta < 0 && base > 0) this.pagerFollow = false;
+    const next = Math.max(0, base + delta);
+    if (command && delta > 0 && next >= this.pagerMaxScroll) {
+      this.pagerFollow = true;
+      this.pagerScroll = this.pagerMaxScroll;
+    } else {
+      this.pagerScroll = next;
+    }
   }
 
   hasRunning(): boolean {
@@ -822,7 +886,10 @@ export class AuditState {
     const separatorRows = remainingRows >= 2 ? 1 : 0;
     const bodyRows = Math.max(0, remainingRows - separatorRows);
     const maxScroll = Math.max(0, content.length - Math.max(1, bodyRows));
-    const scroll = Math.max(0, Math.min(maxScroll, this.pagerScroll));
+    this.pagerMaxScroll = maxScroll;
+    const scroll = this.pagerFollow
+      ? maxScroll
+      : Math.max(0, Math.min(maxScroll, this.pagerScroll));
     this.pagerScroll = scroll;
 
     const startLine = content.length === 0 ? 0 : scroll + 1;
@@ -999,9 +1066,10 @@ export class AuditState {
     }
     const duration = formatDuration(entry.durationMs ?? 0);
     if (isCommandTool(entry.tool)) {
-      const exit = exitCodeFor(entry);
-      if (exit !== undefined) {
-        const exitStyled = styleFg(`exit ${exit}`, exit === 0 ? 32 : 31, color);
+      const label =
+        entry.exitLabel ?? (entry.exitCode !== undefined ? `exit ${entry.exitCode}` : undefined);
+      if (label !== undefined) {
+        const exitStyled = styleFg(label, entry.exitCode === 0 ? 32 : 31, color);
         return `${exitStyled}${styleDim(` · ${duration}`, color)}`;
       }
     }
@@ -1013,6 +1081,9 @@ export class AuditState {
   }
 
   private entryOutputSource(entry: AuditCallEntry): string[] {
+    if (isCommandTool(entry.tool) && entry.status === "running" && entry.liveOutput !== undefined) {
+      return sanitizeLines(entry.liveOutput);
+    }
     if (entry.output !== undefined && entry.output.length > 0) {
       return sanitizeLines(entry.output);
     }
@@ -1024,6 +1095,13 @@ export class AuditState {
 
   private sourceLineCount(entry: AuditCallEntry, isDiff: boolean, source: string[]): number {
     if (isDiff) return entry.diffSpool?.lineCount ?? source.length;
+    if (
+      isCommandTool(entry.tool) &&
+      entry.status === "running" &&
+      entry.liveTotalLines !== undefined
+    ) {
+      return Math.max(entry.liveTotalLines, source.length);
+    }
     return entry.outputSpool?.lineCount ?? source.length;
   }
 
@@ -1214,11 +1292,10 @@ export class AuditState {
         const source = this.entryOutputSource(entry);
         if (source.length > 0) {
           lines.push(
-            ...limitedSourceLines(
+            ...limitedCommandLines(
               source,
               remaining,
               color,
-              false,
               this.sourceLineCount(entry, false, source)
             )
           );
@@ -1226,6 +1303,40 @@ export class AuditState {
       }
     }
     return lines;
+  }
+
+  private pagerSourceLines(
+    entry: AuditCallEntry,
+    isDiff: boolean
+  ): { lines: string[]; totalLines: number } {
+    const spool = isDiff ? entry.diffSpool : entry.outputSpool;
+    if (!isDiff && isCommandTool(entry.tool) && entry.status === "running") {
+      const lines = sanitizeLines(entry.liveOutput ?? "");
+      return {
+        lines,
+        totalLines: Math.max(entry.liveTotalLines ?? lines.length, lines.length),
+      };
+    }
+    if (spool !== undefined) {
+      const kind = isDiff ? "diff" : "output";
+      if (this.pagerCache?.callId === entry.callId && this.pagerCache.kind === kind) {
+        return { lines: this.pagerCache.lines, totalLines: this.pagerCache.totalLines };
+      }
+      try {
+        const raw = fs.readFileSync(spool.path, "utf8");
+        const lines = sanitizeLines(raw);
+        this.pagerCache = { callId: entry.callId, kind, lines, totalLines: lines.length };
+        return { lines, totalLines: lines.length };
+      } catch {
+        // Fall back to the bounded preview when the spool file is unavailable.
+      }
+    }
+    if (isDiff) {
+      const lines = entry.diff !== undefined ? sanitizeLines(entry.diff) : [];
+      return { lines, totalLines: spool?.lineCount ?? lines.length };
+    }
+    const source = this.entryOutputSource(entry);
+    return { lines: source, totalLines: this.sourceLineCount(entry, false, source) };
   }
 
   private buildPagerLines(
@@ -1244,18 +1355,27 @@ export class AuditState {
     if (isCommandTool(entry.tool)) {
       lines.push(...this.commandLines(entry, width, color, ""));
     }
-    if (entry.diff !== undefined && entry.diff.length > 0) {
-      const diffLines = sanitizeLines(entry.diff);
+    const hasDiff =
+      (entry.diff !== undefined && entry.diff.length > 0) || entry.diffSpool !== undefined;
+    if (hasDiff) {
+      const { lines: diffLines, totalLines } = this.pagerSourceLines(entry, true);
       for (const line of diffLines) {
         lines.push(colorDiffLine(line, color));
       }
-      const remaining = this.sourceLineCount(entry, true, diffLines) - diffLines.length;
+      const remaining = totalLines - diffLines.length;
       if (remaining > 0) lines.push(moreLinesHint(remaining, color));
     } else {
-      const source = this.entryOutputSource(entry);
-      lines.push(...source);
-      const remaining = this.sourceLineCount(entry, false, source) - source.length;
-      if (remaining > 0) lines.push(moreLinesHint(remaining, color));
+      const { lines: source, totalLines } = this.pagerSourceLines(entry, false);
+      const liveRunning = isCommandTool(entry.tool) && entry.status === "running";
+      if (liveRunning) {
+        const earlier = Math.max(0, totalLines - source.length);
+        if (earlier > 0) lines.push(styleDim(`… ${earlier} earlier lines (live tail)`, color));
+        lines.push(...source);
+      } else {
+        lines.push(...source);
+        const remaining = totalLines - source.length;
+        if (remaining > 0) lines.push(moreLinesHint(remaining, color));
+      }
     }
     return lines;
   }
@@ -1491,6 +1611,10 @@ export class AuditTui {
       options.events.on("tool:start", (event) => {
         this.state.applyToolStart(event);
         this.syncSpinner();
+        this.requestRender();
+      }),
+      options.events.on("tool:output", (event) => {
+        this.state.applyToolOutput(event);
         this.requestRender();
       }),
       options.events.on("tool:end", (event) => {

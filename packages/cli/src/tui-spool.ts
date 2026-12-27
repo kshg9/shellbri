@@ -37,6 +37,20 @@ function previewText(text: string, maxChars: number): string {
   return text.slice(0, cut > 0 ? cut : maxChars);
 }
 
+export function previewTailText(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  let tail = text.slice(text.length - maxChars);
+  const firstNewline = tail.indexOf("\n");
+  if (firstNewline >= 0 && firstNewline < tail.length - 1) {
+    tail = tail.slice(firstNewline + 1);
+  }
+  return tail;
+}
+
+function isCommandTool(tool: string): boolean {
+  return tool === "exec" || tool === "start_process";
+}
+
 function prettyArgs(args: Record<string, unknown>): string {
   try {
     return JSON.stringify(args, null, 2) ?? "{}";
@@ -146,7 +160,9 @@ export function maybeSpoolEntry(entry: AuditCallEntry, spool: TuiSpool): void {
   }
   if (outputSpool !== undefined && fullOutput !== undefined) {
     entry.outputSpool = outputSpool;
-    entry.output = previewText(fullOutput, SPOOL_PREVIEW_CHARS);
+    entry.output = isCommandTool(entry.tool)
+      ? previewTailText(fullOutput, SPOOL_PREVIEW_CHARS)
+      : previewText(fullOutput, SPOOL_PREVIEW_CHARS);
   }
 }
 

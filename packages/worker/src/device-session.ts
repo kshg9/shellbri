@@ -14,8 +14,12 @@ import {
 
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const HEARTBEAT_TIMEOUT_MS = 10_000;
-const MAX_PENDING_CALLS = 16;
+const MAX_ACTIVE_CALLS = 32;
+const MAX_QUEUED_CALLS = 64;
+const MAX_QUEUE_WAIT_MS = 15_000;
 const CALL_TIMEOUT_GRACE_MS = 5_000;
+const MAX_CANCELLED_TOMBSTONES = 256;
+const CANCELLED_TOMBSTONE_TTL_MS = 60_000;
 
 export interface ConnectedDeviceInfo {
   name: string;
@@ -35,13 +39,36 @@ export type CallToolResult =
   | { ok: true; result: DeviceToolResult }
   | { ok: false; error: string };
 
-interface PendingCall {
+interface CallEntry {
+  id: string;
+  tool: string;
+  args: unknown;
+  /** Original timeout budget from acceptance, used in timeout messages. */
+  timeoutMs: number;
+  /** Absolute deadline; queued calls propagate only the remaining budget. */
+  deadlineAt: number;
   resolve: (value: CallToolResult) => void;
-  timer: ReturnType<typeof setTimeout>;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+interface CancelledTombstone {
+  reason: string;
+  at: number;
 }
 
 function decodeMessage(data: string | ArrayBuffer): string {
   return typeof data === "string" ? data : new TextDecoder().decode(data);
+}
+
+function cancelledResult(reason: string): CallToolResult {
+  return { ok: false, error: `Cancelled: ${reason}` };
+}
+
+function timedOutResult(timeoutMs: number): CallToolResult {
+  return {
+    ok: false,
+    error: `Timed out after ${Math.round(timeoutMs / 1000)}s waiting for the device.`,
+  };
 }
 
 /**
@@ -49,16 +76,21 @@ function decodeMessage(data: string | ArrayBuffer): string {
  * tracks online/offline status, forwards tool calls to the device, and fails
  * pending calls promptly when the device disconnects or is revoked.
  *
- * A second connection for the same device replaces the old one (newest wins),
- * which makes reconnect after a network partition reliable: a stale socket
- * cannot block the daemon from coming back.
+ * Calls are multiplexed over the socket: up to MAX_ACTIVE_CALLS run at once
+ * and additional calls wait in a bounded FIFO queue. Deadlines start when the
+ * call is accepted, and queued calls forward only their remaining budget when
+ * promoted. A second connection for the same device replaces the old one
+ * (newest wins), which makes reconnect after a network partition reliable: a
+ * stale socket cannot block the daemon from coming back.
  */
 export class DeviceSession extends DurableObject<Env> {
   private socket: WebSocket | null = null;
   private device: HelloMessage | null = null;
   private deviceId: string | null = null;
   private lastSeenAt: string | null = null;
-  private readonly pending = new Map<string, PendingCall>();
+  private readonly pending = new Map<string, CallEntry>();
+  private readonly queue: CallEntry[] = [];
+  private readonly cancelled = new Map<string, CancelledTombstone>();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private pongTimer: ReturnType<typeof setTimeout> | null = null;
   private pingId: string | null = null;
@@ -123,44 +155,169 @@ export class DeviceSession extends DurableObject<Env> {
   }
 
   /** Forward a tool call to the device and wait for its result. */
-  async callTool(tool: string, args: unknown, timeoutMs: number): Promise<CallToolResult> {
+  async callTool(
+    tool: string,
+    args: unknown,
+    timeoutMs: number,
+    requestedId?: string
+  ): Promise<CallToolResult> {
     if (!this.socket || !this.device) {
       return { ok: false, error: "Device is offline. Start the daemon on it, then try again." };
     }
-    if (this.pending.size >= MAX_PENDING_CALLS) {
-      return { ok: false, error: "Device is busy with too many pending calls." };
+
+    const id = requestedId ?? crypto.randomUUID();
+    const tombstone = this.takeTombstone(id);
+    if (tombstone !== undefined) return cancelledResult(tombstone.reason);
+    if (this.pending.has(id) || this.queue.some((entry) => entry.id === id)) {
+      return { ok: false, error: `Duplicate call id: ${id}` };
     }
 
-    const id = crypto.randomUUID();
     const deadlineMs = Math.max(100, Math.min(timeoutMs, 10 * 60_000));
+    const now = Date.now();
+    const deadlineAt = now + deadlineMs;
 
-    const call = new Promise<CallToolResult>((resolve) => {
-      const timer = setTimeout(() => {
-        const pending = this.pending.get(id);
-        if (!pending) return;
-        this.pending.delete(id);
-        this.send({ type: "cancel", id, reason: "timeout" });
+    return new Promise<CallToolResult>((resolve) => {
+      const entry: CallEntry = {
+        id,
+        tool,
+        args,
+        timeoutMs: deadlineMs,
+        deadlineAt,
+        resolve,
+        timer: null,
+      };
+
+      if (this.pending.size < MAX_ACTIVE_CALLS && this.queue.length === 0) {
+        this.activate(entry, deadlineMs);
+        return;
+      }
+      if (this.queue.length >= MAX_QUEUED_CALLS) {
+        resolve({ ok: false, error: "Device is busy with too many pending calls." });
+        return;
+      }
+
+      const queueWaitMs = Math.min(deadlineMs, MAX_QUEUE_WAIT_MS);
+      entry.timer = setTimeout(() => {
+        const index = this.queue.indexOf(entry);
+        if (index === -1) return;
+        this.queue.splice(index, 1);
+        entry.timer = null;
         resolve({
           ok: false,
-          error: `Timed out after ${Math.round(deadlineMs / 1000)}s waiting for the device.`,
+          error: `Device is busy; timed out after ${Math.round(queueWaitMs / 1000)}s waiting for a free call slot.`,
         });
-      }, deadlineMs + CALL_TIMEOUT_GRACE_MS);
-
-      this.pending.set(id, { resolve, timer });
-      const sent = this.send({ type: "call", id, tool, args, deadlineMs });
-      if (!sent) {
-        clearTimeout(timer);
-        this.pending.delete(id);
-        resolve({ ok: false, error: "Device disconnected." });
-      }
+      }, queueWaitMs);
+      this.queue.push(entry);
     });
+  }
 
-    return call;
+  /**
+   * Cancel a queued or active call. Returns true if a call was waiting or
+   * running; a tombstone is recorded for unknown ids so a cancel that races
+   * ahead of callTool registration still prevents orphaned work.
+   */
+  async cancelCall(id: string, reason: string): Promise<boolean> {
+    const pending = this.pending.get(id);
+    if (pending !== undefined) {
+      this.pending.delete(id);
+      if (pending.timer !== null) clearTimeout(pending.timer);
+      pending.resolve(cancelledResult(reason));
+      this.send({ type: "cancel", id, reason });
+      this.pumpQueue();
+      return true;
+    }
+
+    const index = this.queue.findIndex((entry) => entry.id === id);
+    if (index !== -1) {
+      const [entry] = this.queue.splice(index, 1);
+      if (entry !== undefined) {
+        if (entry.timer !== null) clearTimeout(entry.timer);
+        entry.resolve(cancelledResult(reason));
+      }
+      // Queued calls were never sent to the device, so no cancel frame is needed.
+      return true;
+    }
+
+    this.recordTombstone(id, reason);
+    return false;
   }
 
   /** Close the device socket because the credential was revoked. */
   async revoke(): Promise<void> {
     this.closeSocket(CLOSE_REVOKED, "Device was revoked", "Device was revoked.");
+  }
+
+  private activate(entry: CallEntry, deadlineMs: number): void {
+    const timer = setTimeout(() => {
+      const current = this.pending.get(entry.id);
+      if (current === undefined) return;
+      this.pending.delete(entry.id);
+      current.timer = null;
+      this.send({ type: "cancel", id: entry.id, reason: "timeout" });
+      entry.resolve(timedOutResult(entry.timeoutMs));
+      this.pumpQueue();
+    }, deadlineMs + CALL_TIMEOUT_GRACE_MS);
+    entry.timer = timer;
+    this.pending.set(entry.id, entry);
+
+    const sent = this.send({
+      type: "call",
+      id: entry.id,
+      tool: entry.tool,
+      args: entry.args,
+      deadlineMs,
+    });
+    if (!sent) {
+      this.pending.delete(entry.id);
+      clearTimeout(timer);
+      entry.timer = null;
+      entry.resolve({ ok: false, error: "Device disconnected." });
+      this.pumpQueue();
+    }
+  }
+
+  private pumpQueue(): void {
+    while (
+      this.pending.size < MAX_ACTIVE_CALLS &&
+      this.queue.length > 0 &&
+      this.socket !== null &&
+      this.device !== null
+    ) {
+      const next = this.queue.shift()!;
+      if (next.timer !== null) clearTimeout(next.timer);
+      next.timer = null;
+
+      const remainingMs = next.deadlineAt - Date.now();
+      if (remainingMs <= 100) {
+        next.resolve(timedOutResult(next.timeoutMs));
+        continue;
+      }
+      this.activate(next, remainingMs);
+    }
+  }
+
+  private recordTombstone(id: string, reason: string): void {
+    const now = Date.now();
+    for (const [key, tombstone] of this.cancelled) {
+      if (now - tombstone.at <= CANCELLED_TOMBSTONE_TTL_MS) break;
+      this.cancelled.delete(key);
+    }
+    while (this.cancelled.size >= MAX_CANCELLED_TOMBSTONES) {
+      const oldest = this.cancelled.keys().next().value;
+      if (oldest === undefined) break;
+      this.cancelled.delete(oldest);
+    }
+    // Re-recording refreshes insertion order so TTL eviction stays oldest-first.
+    this.cancelled.delete(id);
+    this.cancelled.set(id, { reason, at: now });
+  }
+
+  private takeTombstone(id: string): CancelledTombstone | undefined {
+    const tombstone = this.cancelled.get(id);
+    if (tombstone === undefined) return undefined;
+    this.cancelled.delete(id);
+    if (Date.now() - tombstone.at > CANCELLED_TOMBSTONE_TTL_MS) return undefined;
+    return tombstone;
   }
 
   private async onMessage(socket: WebSocket, text: string): Promise<void> {
@@ -222,12 +379,13 @@ export class DeviceSession extends DurableObject<Env> {
     const pending = this.pending.get(message.id);
     if (!pending) return;
     this.pending.delete(message.id);
-    clearTimeout(pending.timer);
+    if (pending.timer !== null) clearTimeout(pending.timer);
     if (message.ok && message.result) {
       pending.resolve({ ok: true, result: message.result });
     } else {
       pending.resolve({ ok: false, error: message.error ?? "Device returned an error." });
     }
+    this.pumpQueue();
   }
 
   private onClose(socket: WebSocket, reason: string): void {
@@ -301,10 +459,17 @@ export class DeviceSession extends DurableObject<Env> {
 
   private failPending(message: string): void {
     for (const pending of this.pending.values()) {
-      clearTimeout(pending.timer);
+      if (pending.timer !== null) clearTimeout(pending.timer);
+      pending.timer = null;
       pending.resolve({ ok: false, error: message });
     }
     this.pending.clear();
+    for (const queued of this.queue) {
+      if (queued.timer !== null) clearTimeout(queued.timer);
+      queued.timer = null;
+      queued.resolve({ ok: false, error: message });
+    }
+    this.queue.length = 0;
   }
 
   private async recordSeen(iso: string): Promise<void> {

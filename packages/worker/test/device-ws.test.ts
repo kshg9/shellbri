@@ -1,10 +1,12 @@
 import { env } from "cloudflare:workers";
 import { exports } from "cloudflare:workers";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
+import { createMcpHandler } from "@modelcontextprotocol/server";
 import { CLOSE_REPLACED, CLOSE_REVOKED } from "@shellbri/protocol";
 import { afterEach, describe, expect, it } from "vitest";
 import { createServer } from "../src/index";
 import { sha256Hex } from "../src/crypto";
+import type { DeviceSession } from "../src/device-session";
 import type { User } from "../src/users";
 
 const BASE = "http://localhost:8787";
@@ -83,6 +85,10 @@ class FakeDevice {
     return new Promise((resolve) => this.waiters.push(resolve));
   }
 
+  pending(): readonly Record<string, unknown>[] {
+    return this.queue;
+  }
+
   async until(type: string): Promise<Record<string, unknown>> {
     for (;;) {
       const frame = await this.next();
@@ -126,6 +132,34 @@ async function createDevice(userId: string, credential = "device-credential-abc"
     .bind(deviceId, userId, "workstation", "linux-x64", await sha256Hex(credential), 1, now)
     .run();
   return deviceId;
+}
+
+function deviceStub(deviceId: string): DurableObjectStub<DeviceSession> {
+  return env.DEVICE_SESSION.get(
+    env.DEVICE_SESSION.idFromName(deviceId)
+  ) as DurableObjectStub<DeviceSession>;
+}
+
+async function connectDevice(
+  user: User,
+  credential: string
+): Promise<{ deviceId: string; socket: FakeDevice }> {
+  const deviceId = await createDevice(user.id, credential);
+  const socket = await FakeDevice.connect(credential);
+  openSockets.push(socket);
+  socket.send({
+    type: "hello",
+    protocolVersion: 1,
+    deviceId,
+    name: "workstation",
+    platform: "linux-x64",
+    arch: "x64",
+    cliVersion: "0.1.0",
+    workspaceRoots: ["/home/user"],
+    capabilities: ["exec"],
+  });
+  await socket.until("welcome");
+  return { deviceId, socket };
 }
 
 async function connectMcpClient(user: User): Promise<Client> {
@@ -392,5 +426,221 @@ describe("device WebSocket transport", () => {
       headers: { Upgrade: "websocket", Authorization: "Bearer cred-revoke" },
     });
     expect(rejected.status).toBe(401);
+  });
+
+  it("cancels the device call when a modern HTTP MCP request is aborted", async () => {
+    const user = await createUser();
+    const { socket } = await connectDevice(user, "cred-modern-cancel");
+    const handler = createMcpHandler(createServer);
+    const tracked: Promise<unknown>[] = [];
+    const authInfo = {
+      token: "test-token",
+      clientId: "test-client",
+      scopes: [],
+      extra: {
+        user,
+        waitUntil: (promise: Promise<unknown>) => {
+          tracked.push(promise);
+        },
+      },
+    };
+    const meta = {
+      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+      "io.modelcontextprotocol/clientInfo": { name: "test-client", version: "1.0.0" },
+      "io.modelcontextprotocol/clientCapabilities": {},
+    };
+    const controller = new AbortController();
+    const responsePromise = handler.fetch(
+      new Request(`${BASE}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+          "MCP-Protocol-Version": "2026-07-28",
+          "Mcp-Method": "tools/call",
+          "Mcp-Name": "exec",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "modern-cancel",
+          method: "tools/call",
+          params: {
+            name: "exec",
+            arguments: { command: "sleep 60", timeoutMs: 60_000 },
+            _meta: meta,
+          },
+        }),
+        signal: controller.signal,
+      }),
+      { authInfo }
+    );
+
+    const callFrame = (await socket.until("call")) as { id: string; tool: string };
+    expect(callFrame.tool).toBe("exec");
+    controller.abort("client cancelled");
+    const response = await responsePromise;
+    expect(response.status).toBe(499);
+
+    const cancelFrame = await socket.until("cancel");
+    expect(cancelFrame).toMatchObject({
+      type: "cancel",
+      id: callFrame.id,
+      reason: "client cancelled",
+    });
+    expect(tracked).toHaveLength(1);
+    await Promise.all(tracked);
+    await handler.close();
+    await socket.close(1000, "test done");
+  });
+
+  it("cancels the device call when a legacy stateless HTTP MCP request is aborted", async () => {
+    const user = await createUser();
+    const { socket } = await connectDevice(user, "cred-legacy-cancel");
+    const handler = createMcpHandler(createServer);
+    const tracked: Promise<unknown>[] = [];
+    const authInfo = {
+      token: "test-token",
+      clientId: "test-client",
+      scopes: [],
+      extra: {
+        user,
+        waitUntil: (promise: Promise<unknown>) => {
+          tracked.push(promise);
+        },
+      },
+    };
+    const controller = new AbortController();
+    const responsePromise = handler.fetch(
+      new Request(`${BASE}/mcp`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: "legacy-cancel",
+          method: "tools/call",
+          params: {
+            name: "exec",
+            arguments: { command: "sleep 60", timeoutMs: 60_000 },
+          },
+        }),
+        signal: controller.signal,
+      }),
+      { authInfo }
+    );
+
+    const callFrame = (await socket.until("call")) as { id: string; tool: string };
+    expect(callFrame.tool).toBe("exec");
+    controller.abort("client cancelled");
+    const response = await responsePromise;
+    expect(response.status).toBe(200);
+    await response.body?.cancel().catch(() => undefined);
+
+    const cancelFrame = await socket.until("cancel");
+    expect(cancelFrame).toMatchObject({
+      type: "cancel",
+      id: callFrame.id,
+      reason: "client cancelled",
+    });
+    expect(tracked).toHaveLength(1);
+    await Promise.all(tracked);
+    await handler.close();
+    await socket.close(1000, "test done");
+  });
+
+  it("queues 64 calls behind 32 active calls, rejects only when full, and cancels/promotes in FIFO order", async () => {
+    const user = await createUser();
+    const { deviceId, socket } = await connectDevice(user, "cred-queue");
+    const stub = deviceStub(deviceId);
+
+    const activeIds = Array.from({ length: 32 }, (_, index) => `active-${index}`);
+    const activePromises = activeIds.map((id) =>
+      stub.callTool("exec", { command: "sleep 60" }, 60_000, id)
+    );
+    const activeFrames: Array<{ id: string; deadlineMs: number }> = [];
+    for (let index = 0; index < 32; index++) {
+      activeFrames.push((await socket.until("call")) as { id: string; deadlineMs: number });
+    }
+    expect(new Set(activeFrames.map((frame) => frame.id))).toEqual(new Set(activeIds));
+    for (const frame of activeFrames) expect(frame.deadlineMs).toBe(60_000);
+
+    const queuedIds = Array.from({ length: 64 }, (_, index) => `queued-${index}`);
+    const queuedPromises = queuedIds.map((id) =>
+      stub.callTool("exec", { command: "queued" }, 60_000, id)
+    );
+    // A round trip after issuing the queued calls ensures the queue is full.
+    await stub.status();
+    const pendingFirst = await Promise.race([
+      queuedPromises[0]!.then(() => "settled"),
+      new Promise<string>((resolve) =>
+        setTimeout(() => resolve("pending"), 30)
+      ),
+    ]);
+    expect(pendingFirst).toBe("pending");
+
+    const duplicateActive = await stub.callTool("exec", {}, 60_000, activeIds[0]!);
+    expect(duplicateActive).toEqual({
+      ok: false,
+      error: `Duplicate call id: ${activeIds[0]}`,
+    });
+    const duplicateQueued = await stub.callTool("exec", {}, 60_000, queuedIds[0]!);
+    expect(duplicateQueued).toEqual({
+      ok: false,
+      error: `Duplicate call id: ${queuedIds[0]}`,
+    });
+
+    const overflow = await stub.callTool("exec", {}, 60_000, "overflow");
+    expect(overflow).toEqual({
+      ok: false,
+      error: "Device is busy with too many pending calls.",
+    });
+
+    // A cancel that races ahead of registration is remembered as a tombstone.
+    expect(await stub.cancelCall("before-register", "client cancelled")).toBe(false);
+    expect(await stub.callTool("exec", {}, 60_000, "before-register")).toEqual({
+      ok: false,
+      error: "Cancelled: client cancelled",
+    });
+
+    // Cancelling a queued call resolves it without ever sending a device call
+    // or a wire cancel frame (it was never dispatched).
+    expect(await stub.cancelCall(queuedIds[1]!, "queued cancel")).toBe(true);
+    expect(await queuedPromises[1]).toEqual({
+      ok: false,
+      error: "Cancelled: queued cancel",
+    });
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    expect(socket.pending()).toEqual([]);
+
+    // Cancelling an active call frees the slot and promotes the FIFO head with
+    // only the remaining deadline budget.
+    expect(await stub.cancelCall(activeIds[0]!, "active cancel")).toBe(true);
+    expect(await activePromises[0]).toEqual({
+      ok: false,
+      error: "Cancelled: active cancel",
+    });
+    expect(await socket.until("cancel")).toMatchObject({
+      type: "cancel",
+      id: activeIds[0],
+      reason: "active cancel",
+    });
+    const promoted = (await socket.until("call")) as { id: string; deadlineMs: number };
+    expect(promoted.id).toBe(queuedIds[0]);
+    expect(promoted.deadlineMs).toBeLessThanOrEqual(60_000 - 30);
+    expect(promoted.deadlineMs).toBeGreaterThan(50_000);
+
+    // Closing the socket fails both the remaining active and queued calls.
+    await socket.close(1000, "queue test done");
+    const remaining = await Promise.all([
+      ...activePromises.slice(1),
+      queuedPromises[0]!,
+      ...queuedPromises.slice(2),
+    ]);
+    for (const result of remaining) {
+      expect(result.ok).toBe(false);
+      expect(result.ok ? "" : result.error).toContain("Device disconnected");
+    }
   });
 });

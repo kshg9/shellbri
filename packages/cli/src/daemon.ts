@@ -66,8 +66,10 @@ import type { DeviceToServerMessage } from "@shellbri/protocol";
 import { z } from "zod";
 
 const HANDSHAKE_TIMEOUT_MS = 15_000;
-const MAX_EVENT_OUTPUT_CHARS = 12_000;
+const MAX_EVENT_OUTPUT_CHARS = 64_000;
 const MAX_EVENT_DIFF_CHARS = 24_000;
+const LIVE_OUTPUT_MAX_CHARS = 24_000;
+const LIVE_OUTPUT_THROTTLE_MS = 100;
 
 /** Tool names the daemon can execute locally. */
 export const LOCAL_TOOLS = [
@@ -128,9 +130,33 @@ function previewText(text: string): string {
   return flat.length > 180 ? `${flat.slice(0, 177)}...` : flat;
 }
 
-function eventOutput(text: string): string {
+export function appendRollingTail(current: string, chunk: string, maxChars: number): string {
+  const combined = current + chunk;
+  if (combined.length <= maxChars) return combined;
+  let tail = combined.slice(combined.length - maxChars);
+  const newline = tail.indexOf("\n");
+  if (newline >= 0 && newline < tail.length - 1) tail = tail.slice(newline + 1);
+  return tail;
+}
+
+function eventOutput(text: string, tool?: string): string {
   if (text.length <= MAX_EVENT_OUTPUT_CHARS) return text;
+  if (tool === EXEC_TOOL_NAME || tool === "start_process") {
+    return `[truncated]\n${appendRollingTail("", text, MAX_EVENT_OUTPUT_CHARS)}`;
+  }
   return `${text.slice(0, MAX_EVENT_OUTPUT_CHARS)}\n[truncated]`;
+}
+
+function exitMetadataFor(tool: string, text: string): { exitCode?: number; exitLabel?: string } {
+  if (tool !== EXEC_TOOL_NAME) return {};
+  const match = /^exit: ([^\r\n]+)/.exec(text);
+  if (!match) return {};
+  const raw = match[1]!.trim();
+  if (/^-?\d+$/.test(raw)) {
+    const code = Number.parseInt(raw, 10);
+    return { exitCode: code, exitLabel: `exit ${code}` };
+  }
+  return { exitLabel: raw };
 }
 
 function eventDiff(diff: string): string {
@@ -228,12 +254,12 @@ export class DeviceDaemon {
   }
 
   /** Sends SIGTERM to an active exec/start_process call or its process session. */
-  cancelCall(callId: string): boolean {
+  cancelCall(callId: string, reason = "cancelled by user (SIGTERM)"): boolean {
     let acted = false;
     const tool = this.pendingTools.get(callId);
     const controller = this.pending.get(callId);
     if (controller && (tool === EXEC_TOOL_NAME || tool === "start_process")) {
-      this.cancelReasons.set(callId, "cancelled by user (SIGTERM)");
+      this.cancelReasons.set(callId, reason);
       controller.abort();
       acted = true;
     }
@@ -437,8 +463,7 @@ export class DeviceDaemon {
         void this.handleCall(ws, message);
         return;
       case "cancel": {
-        this.cancelReasons.set(message.id, message.reason);
-        this.pending.get(message.id)?.abort();
+        this.cancelCall(message.id, message.reason);
         return;
       }
     }
@@ -456,7 +481,7 @@ export class DeviceDaemon {
 
     if (this.paused) {
       const result = textToolResult("Daemon paused by user", true);
-      this.emitToolEnd(call.id, startedAt, result);
+      this.emitToolEnd(call.id, call.tool, startedAt, result);
       this.send(ws, { type: "result", id: call.id, ok: true, result } satisfies ResultMessage);
       return;
     }
@@ -465,11 +490,13 @@ export class DeviceDaemon {
     this.pending.set(call.id, controller);
     this.pendingTools.set(call.id, call.tool);
     let capturedDiff: string | undefined;
+    let stopLiveOutput: (() => void) | undefined;
     const toolCtx = this.toolContext((diff) => {
       capturedDiff = eventDiff(diff);
     });
+    let result: DeviceToolResult | undefined;
+    let failure: string | undefined;
     try {
-      let result: DeviceToolResult;
       switch (call.tool) {
         case EXEC_TOOL_NAME: {
           const parsed = execArgsSchema.safeParse(call.args);
@@ -484,6 +511,40 @@ export class DeviceDaemon {
             100,
             Math.min(parsed.data.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS, call.deadlineMs)
           );
+          let liveTail = "";
+          let liveNewlines = 0;
+          let liveChars = 0;
+          let liveLastChar = "";
+          let liveTimer: NodeJS.Timeout | null = null;
+          const flushLive = (): void => {
+            liveTimer = null;
+            if (liveChars === 0) return;
+            const totalLines = liveNewlines + (liveLastChar !== "\n" ? 1 : 0);
+            this.events.emit("tool:output", {
+              callId: call.id,
+              output: liveTail,
+              totalLines,
+            });
+          };
+          const onLiveOutput = (chunk: string): void => {
+            if (chunk.length === 0) return;
+            liveChars += chunk.length;
+            for (let index = 0; index < chunk.length; index++) {
+              if (chunk.charCodeAt(index) === 10) liveNewlines++;
+            }
+            liveLastChar = chunk[chunk.length - 1]!;
+            liveTail = appendRollingTail(liveTail, chunk, LIVE_OUTPUT_MAX_CHARS);
+            if (liveTimer === null) {
+              liveTimer = setTimeout(flushLive, LIVE_OUTPUT_THROTTLE_MS);
+              liveTimer.unref?.();
+            }
+          };
+          stopLiveOutput = (): void => {
+            if (liveTimer !== null) {
+              clearTimeout(liveTimer);
+              liveTimer = null;
+            }
+          };
           result = await runExec(
             { ...parsed.data, timeoutMs },
             {
@@ -492,6 +553,7 @@ export class DeviceDaemon {
               signal: controller.signal,
               getCancelReason: () => this.cancelReasons.get(call.id),
               blockedCommands: this.policy.blockedCommands,
+              onOutput: onLiveOutput,
             }
           );
           break;
@@ -574,7 +636,7 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await startProcess(parsed.data, toolCtx);
+          result = await startProcess(parsed.data, toolCtx, controller.signal);
           break;
         }
         case "read_process": {
@@ -628,41 +690,50 @@ export class DeviceDaemon {
             true
           );
       }
-      this.rememberSession(call.id, call.tool, result);
-      this.emitToolEnd(call.id, startedAt, result, capturedDiff);
-      this.send(ws, { type: "result", id: call.id, ok: true, result } satisfies ResultMessage);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      this.events.emit("tool:end", {
-        callId: call.id,
-        status: "error",
-        durationMs: Date.now() - startedAt,
-        resultPreview: previewText(message),
-        ...(message.length > 0 ? { output: eventOutput(message) } : {}),
-      });
-      this.send(ws, { type: "result", id: call.id, ok: false, error: message } satisfies ResultMessage);
+      failure = error instanceof Error ? error.message : String(error);
     } finally {
+      stopLiveOutput?.();
       this.pending.delete(call.id);
       this.pendingTools.delete(call.id);
       this.cancelReasons.delete(call.id);
     }
+
+    if (failure !== undefined) {
+      this.events.emit("tool:end", {
+        callId: call.id,
+        status: "error",
+        durationMs: Date.now() - startedAt,
+        resultPreview: previewText(failure),
+        ...(failure.length > 0 ? { output: eventOutput(failure, call.tool) } : {}),
+      });
+      this.send(ws, { type: "result", id: call.id, ok: false, error: failure } satisfies ResultMessage);
+      return;
+    }
+    if (result === undefined) return;
+    this.rememberSession(call.id, call.tool, result);
+    this.emitToolEnd(call.id, call.tool, startedAt, result, capturedDiff);
+    this.send(ws, { type: "result", id: call.id, ok: true, result } satisfies ResultMessage);
   }
 
   private emitToolEnd(
     callId: string,
+    tool: string,
     startedAt: number,
     result: DeviceToolResult,
     diff?: string
   ): void {
     const text = resultText(result);
     const status = classifyResult(result, text);
+    const exit = exitMetadataFor(tool, text);
     this.events.emit("tool:end", {
       callId,
       status,
       durationMs: Date.now() - startedAt,
       resultPreview: previewText(text),
       ...(diff !== undefined ? { diff } : {}),
-      ...(text.length > 0 ? { output: eventOutput(text) } : {}),
+      ...(text.length > 0 ? { output: eventOutput(text, tool) } : {}),
+      ...exit,
     });
   }
 

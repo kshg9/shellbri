@@ -24,6 +24,26 @@ export {
 // drained and dropped; the result always says what was truncated.
 const LIST_ENTRY_LIMIT = 500;
 
+// Per-path in-process mutex for mutating fs tools. Reads and exec stay unlocked.
+const pathLocks = new Map<string, Promise<void>>();
+
+async function withPathLock<T>(key: string, run: () => Promise<T>): Promise<T> {
+  const previous = pathLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  pathLocks.set(key, tail);
+  await previous;
+  try {
+    return await run();
+  } finally {
+    release();
+    if (pathLocks.get(key) === tail) pathLocks.delete(key);
+  }
+}
+
 export interface FsToolContext {
   workspaceRoots: string[];
   /** Directories blocked by local policy (config dir, credential dirs). */
@@ -224,83 +244,85 @@ export async function writeFile(
   const resolved = resolveWritable(ctx, args.path);
   if (!resolved.ok) return errorResult(resolved.message);
 
-  const existing = statExists(resolved.path);
-  if (existing.exists && existing.isDirectory) {
-    return errorResult(`Path is a directory: ${resolved.path}`);
-  }
+  return withPathLock(resolved.path, async () => {
+    const existing = statExists(resolved.path);
+    if (existing.exists && existing.isDirectory) {
+      return errorResult(`Path is a directory: ${resolved.path}`);
+    }
 
-  let previousContent: string | null = null;
-  if (ctx.onDiff) {
-    if (existing.exists) {
-      try {
-        const stat = fs.statSync(resolved.path);
-        previousContent =
-          stat.size <= 4 * 1024 * 1024
-            ? await fs.promises.readFile(resolved.path, "utf8")
-            : null;
-      } catch {
-        previousContent = null;
+    let previousContent: string | null = null;
+    if (ctx.onDiff) {
+      if (existing.exists) {
+        try {
+          const stat = fs.statSync(resolved.path);
+          previousContent =
+            stat.size <= 4 * 1024 * 1024
+              ? await fs.promises.readFile(resolved.path, "utf8")
+              : null;
+        } catch {
+          previousContent = null;
+        }
+      } else {
+        previousContent = "";
       }
-    } else {
-      previousContent = "";
     }
-  }
 
-  try {
-    await fs.promises.mkdir(path.dirname(resolved.path), { recursive: true });
-  } catch (error) {
-    return errorResult(`Could not create parent directories: ${errorMessage(error)}`);
-  }
-
-  const mode = existing.exists ? fs.statSync(resolved.path).mode & 0o777 : 0o644;
-  const bytes = Buffer.byteLength(args.content, "utf8");
-
-  if (args.append) {
     try {
-      await fs.promises.appendFile(resolved.path, args.content, { mode });
+      await fs.promises.mkdir(path.dirname(resolved.path), { recursive: true });
     } catch (error) {
-      return errorResult(`Could not append to file: ${errorMessage(error)}`);
+      return errorResult(`Could not create parent directories: ${errorMessage(error)}`);
     }
+
+    const mode = existing.exists ? fs.statSync(resolved.path).mode & 0o777 : 0o644;
+    const bytes = Buffer.byteLength(args.content, "utf8");
+
+    if (args.append) {
+      try {
+        await fs.promises.appendFile(resolved.path, args.content, { mode });
+      } catch (error) {
+        return errorResult(`Could not append to file: ${errorMessage(error)}`);
+      }
+      if (ctx.onDiff && previousContent !== null) {
+        ctx.onDiff(
+          createTwoFilesPatch(
+            resolved.path,
+            resolved.path,
+            previousContent,
+            previousContent + args.content,
+            "",
+            "",
+            { context: 3 }
+          )
+        );
+      }
+      return textToolResult(`Appended ${bytes} bytes to ${resolved.path}.`);
+    }
+
+    const temp = `${resolved.path}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+    try {
+      await fs.promises.writeFile(temp, args.content, { mode });
+      await fs.promises.rename(temp, resolved.path);
+    } catch (error) {
+      await fs.promises.rm(temp, { force: true }).catch(() => {});
+      return errorResult(`Could not write file: ${errorMessage(error)}`);
+    }
+
     if (ctx.onDiff && previousContent !== null) {
       ctx.onDiff(
         createTwoFilesPatch(
           resolved.path,
           resolved.path,
           previousContent,
-          previousContent + args.content,
+          args.content,
           "",
           "",
           { context: 3 }
         )
       );
     }
-    return textToolResult(`Appended ${bytes} bytes to ${resolved.path}.`);
-  }
 
-  const temp = `${resolved.path}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
-  try {
-    await fs.promises.writeFile(temp, args.content, { mode });
-    await fs.promises.rename(temp, resolved.path);
-  } catch (error) {
-    await fs.promises.rm(temp, { force: true }).catch(() => {});
-    return errorResult(`Could not write file: ${errorMessage(error)}`);
-  }
-
-  if (ctx.onDiff && previousContent !== null) {
-    ctx.onDiff(
-      createTwoFilesPatch(
-        resolved.path,
-        resolved.path,
-        previousContent,
-        args.content,
-        "",
-        "",
-        { context: 3 }
-      )
-    );
-  }
-
-  return textToolResult(`Wrote ${resolved.path} (${bytes} bytes).`);
+    return textToolResult(`Wrote ${resolved.path} (${bytes} bytes).`);
+  });
 }
 
 function firstChangedLine(before: string, after: string): number {
@@ -326,92 +348,94 @@ export async function editFile(
     return errorResult("edits must contain at least one replacement.");
   }
 
-  let raw: string;
-  try {
-    raw = await fs.promises.readFile(resolved.path, "utf8");
-  } catch (error) {
-    return errorResult(`Could not read file: ${errorMessage(error)}`);
-  }
-
-  const bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
-  const text = bom ? raw.slice(1) : raw;
-  const usesCrlf = text.includes("\r\n");
-  const normalized = usesCrlf ? text.replace(/\r\n/g, "\n") : text;
-
-  const matches: Array<{ start: number; end: number; newText: string; index: number }> = [];
-  for (let index = 0; index < args.edits.length; index++) {
-    const edit = args.edits[index]!;
-    if (edit.oldText.length === 0) {
-      return errorResult(`edits[${index}].oldText must not be empty.`);
+  return withPathLock(resolved.path, async () => {
+    let raw: string;
+    try {
+      raw = await fs.promises.readFile(resolved.path, "utf8");
+    } catch (error) {
+      return errorResult(`Could not read file: ${errorMessage(error)}`);
     }
-    if (edit.oldText === edit.newText) {
-      return errorResult(`edits[${index}] has identical oldText and newText; nothing to do.`);
-    }
-    const first = normalized.indexOf(edit.oldText);
-    if (first === -1) {
-      return errorResult(
-        `edits[${index}].oldText was not found in ${resolved.path}. The file may have changed since it was read; read it again and retry.`
-      );
-    }
-    const second = normalized.indexOf(edit.oldText, first + 1);
-    if (second !== -1) {
-      return errorResult(
-        `edits[${index}].oldText occurs more than once in ${resolved.path}. Include more surrounding context so it matches exactly one place.`
-      );
-    }
-    matches.push({ start: first, end: first + edit.oldText.length, newText: edit.newText, index });
-  }
 
-  const sorted = [...matches].sort((a, b) => a.start - b.start);
-  for (let index = 1; index < sorted.length; index++) {
-    const previous = sorted[index - 1]!;
-    const current = sorted[index]!;
-    if (current.start < previous.end) {
-      return errorResult(
-        `edits[${previous.index}] and edits[${current.index}] overlap in ${resolved.path}. Merge nearby changes into one edit.`
-      );
+    const bom = raw.startsWith("\uFEFF") ? "\uFEFF" : "";
+    const text = bom ? raw.slice(1) : raw;
+    const usesCrlf = text.includes("\r\n");
+    const normalized = usesCrlf ? text.replace(/\r\n/g, "\n") : text;
+
+    const matches: Array<{ start: number; end: number; newText: string; index: number }> = [];
+    for (let index = 0; index < args.edits.length; index++) {
+      const edit = args.edits[index]!;
+      if (edit.oldText.length === 0) {
+        return errorResult(`edits[${index}].oldText must not be empty.`);
+      }
+      if (edit.oldText === edit.newText) {
+        return errorResult(`edits[${index}] has identical oldText and newText; nothing to do.`);
+      }
+      const first = normalized.indexOf(edit.oldText);
+      if (first === -1) {
+        return errorResult(
+          `edits[${index}].oldText was not found in ${resolved.path}. The file may have changed since it was read; read it again and retry.`
+        );
+      }
+      const second = normalized.indexOf(edit.oldText, first + 1);
+      if (second !== -1) {
+        return errorResult(
+          `edits[${index}].oldText occurs more than once in ${resolved.path}. Include more surrounding context so it matches exactly one place.`
+        );
+      }
+      matches.push({ start: first, end: first + edit.oldText.length, newText: edit.newText, index });
     }
-  }
 
-  let updated = normalized;
-  for (const match of [...sorted].reverse()) {
-    updated = updated.slice(0, match.start) + match.newText + updated.slice(match.end);
-  }
-  const finalRaw = bom + (usesCrlf ? updated.replace(/\n/g, "\r\n") : updated);
+    const sorted = [...matches].sort((a, b) => a.start - b.start);
+    for (let index = 1; index < sorted.length; index++) {
+      const previous = sorted[index - 1]!;
+      const current = sorted[index]!;
+      if (current.start < previous.end) {
+        return errorResult(
+          `edits[${previous.index}] and edits[${current.index}] overlap in ${resolved.path}. Merge nearby changes into one edit.`
+        );
+      }
+    }
 
-  const mode = fs.statSync(resolved.path).mode & 0o777;
-  const temp = `${resolved.path}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
-  try {
-    await fs.promises.writeFile(temp, finalRaw, { mode });
-    await fs.promises.rename(temp, resolved.path);
-  } catch (error) {
-    await fs.promises.rm(temp, { force: true }).catch(() => {});
-    return errorResult(`Could not write file: ${errorMessage(error)}`);
-  }
+    let updated = normalized;
+    for (const match of [...sorted].reverse()) {
+      updated = updated.slice(0, match.start) + match.newText + updated.slice(match.end);
+    }
+    const finalRaw = bom + (usesCrlf ? updated.replace(/\n/g, "\r\n") : updated);
 
-  const diff = createTwoFilesPatch(resolved.path, resolved.path, normalized, updated, "", "", {
-    context: 3,
+    const mode = fs.statSync(resolved.path).mode & 0o777;
+    const temp = `${resolved.path}.${process.pid}.${crypto.randomUUID().slice(0, 8)}.tmp`;
+    try {
+      await fs.promises.writeFile(temp, finalRaw, { mode });
+      await fs.promises.rename(temp, resolved.path);
+    } catch (error) {
+      await fs.promises.rm(temp, { force: true }).catch(() => {});
+      return errorResult(`Could not write file: ${errorMessage(error)}`);
+    }
+
+    const diff = createTwoFilesPatch(resolved.path, resolved.path, normalized, updated, "", "", {
+      context: 3,
+    });
+    ctx.onDiff?.(diff);
+    const truncated = truncateHead(diff, { maxBytes: DEFAULT_MAX_BYTES });
+    const body = truncated.firstLineExceedsLimit
+      ? diff.slice(0, DEFAULT_MAX_BYTES)
+      : truncated.content;
+    const note =
+      truncated.truncated || truncated.firstLineExceedsLimit
+        ? `\n\n[diff truncated; ${diff.length} chars total]`
+        : "";
+    const line = firstChangedLine(normalized, updated);
+
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Applied ${args.edits.length} edit(s) to ${resolved.path} (first change at line ${line}).\n\n${body}${note}`,
+        },
+      ],
+      structuredContent: { edits: args.edits.length, firstChangedLine: line },
+    };
   });
-  ctx.onDiff?.(diff);
-  const truncated = truncateHead(diff, { maxBytes: DEFAULT_MAX_BYTES });
-  const body = truncated.firstLineExceedsLimit
-    ? diff.slice(0, DEFAULT_MAX_BYTES)
-    : truncated.content;
-  const note =
-    truncated.truncated || truncated.firstLineExceedsLimit
-      ? `\n\n[diff truncated; ${diff.length} chars total]`
-      : "";
-  const line = firstChangedLine(normalized, updated);
-
-  return {
-    content: [
-      {
-        type: "text",
-        text: `Applied ${args.edits.length} edit(s) to ${resolved.path} (first change at line ${line}).\n\n${body}${note}`,
-      },
-    ],
-    structuredContent: { edits: args.edits.length, firstChangedLine: line },
-  };
 }
 
 const HIDDEN_ENTRY = /^\./;

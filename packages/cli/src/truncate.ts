@@ -104,6 +104,89 @@ export function truncateHead(
   };
 }
 
+function sliceTailByBytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return "";
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= maxBytes) return text;
+  let start = bytes.length - maxBytes;
+  while (start < bytes.length && (bytes[start]! & 0xc0) === 0x80) start++;
+  return bytes.subarray(start).toString("utf8");
+}
+
+/** Keep the last complete lines that fit within both caps. */
+export function truncateTail(
+  content: string,
+  options: { maxLines?: number; maxBytes?: number } = {}
+): Truncation {
+  const maxLines = options.maxLines ?? DEFAULT_MAX_LINES;
+  const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  const lines = splitLines(content);
+  const totalLines = lines.length;
+  const totalBytes = Buffer.byteLength(content, "utf8");
+
+  if (totalLines <= maxLines && totalBytes <= maxBytes) {
+    return {
+      content,
+      truncated: false,
+      truncatedBy: null,
+      totalLines,
+      totalBytes,
+      outputLines: totalLines,
+      outputBytes: totalBytes,
+      firstLineExceedsLimit: false,
+      maxLines,
+      maxBytes,
+    };
+  }
+
+  const lastLine = lines[lines.length - 1] ?? "";
+  if (Buffer.byteLength(lastLine, "utf8") > maxBytes) {
+    const kept = sliceTailByBytes(lastLine, maxBytes);
+    return {
+      content: kept,
+      truncated: true,
+      truncatedBy: "bytes",
+      totalLines,
+      totalBytes,
+      outputLines: kept.length > 0 ? 1 : 0,
+      outputBytes: Buffer.byteLength(kept, "utf8"),
+      firstLineExceedsLimit: true,
+      maxLines,
+      maxBytes,
+    };
+  }
+
+  const kept: string[] = [];
+  let bytes = 0;
+  let truncatedBy: TruncatedBy = "lines";
+  let index = lines.length - 1;
+  for (; index >= 0 && kept.length < maxLines; index--) {
+    const line = lines[index]!;
+    const lineBytes = Buffer.byteLength(line, "utf8") + (kept.length > 0 ? 1 : 0);
+    if (bytes + lineBytes > maxBytes) {
+      truncatedBy = "bytes";
+      break;
+    }
+    kept.unshift(line);
+    bytes += lineBytes;
+  }
+  if (index >= 0 && truncatedBy !== "bytes") truncatedBy = "lines";
+
+  const keptContent = kept.join("\n");
+  return {
+    content: keptContent,
+    truncated: true,
+    truncatedBy,
+    totalLines,
+    totalBytes,
+    outputLines: kept.length,
+    outputBytes: Buffer.byteLength(keptContent, "utf8"),
+    firstLineExceedsLimit: false,
+    maxLines,
+    maxBytes,
+  };
+}
+
 /** Truncates a single line to a short display budget, for grep-style output. */
 export function truncateLine(line: string, maxChars = 500): { text: string; wasTruncated: boolean } {
   if (line.length <= maxChars) return { text: line, wasTruncated: false };

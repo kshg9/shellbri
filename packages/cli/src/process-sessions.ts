@@ -16,11 +16,12 @@ import { resolveCwd } from "./workspace.js";
 import { checkCommand } from "./policy.js";
 import type { FsToolContext } from "./fs-tools.js";
 
-const MAX_SESSIONS = 16;
+export const MAX_SESSIONS = 32;
 const MAX_OUTPUT_CHARS = 2 * 1024 * 1024;
 const MAX_READ_CHARS = 64 * 1024;
 const SESSION_TTL_MS = 10 * 60 * 1000;
 const KILL_GRACE_MS = 2_000;
+const SPOOL_FLUSH_TIMEOUT_MS = 250;
 
 export interface ProcessSession {
   id: string;
@@ -38,7 +39,22 @@ export interface ProcessSession {
   timedOut: boolean;
   waiters: Array<() => void>;
   exitWaiters: Array<() => void>;
+  outputListeners: Set<(chunk: string) => void>;
   spool: fs.WriteStream;
+  /** Resolves once the spool stream has flushed and closed (or errored). */
+  spoolClosed: Promise<void>;
+  pendingSpoolWrites: number;
+  spoolFlushWaiters: Array<() => void>;
+}
+
+export class ProcessSessionLimitError extends Error {
+  constructor() {
+    super(
+      `All ${MAX_SESSIONS} process sessions are still running. ` +
+        "Stop one with stop_process before starting another."
+    );
+    this.name = "ProcessSessionLimitError";
+  }
 }
 
 const sessions = new Map<string, ProcessSession>();
@@ -78,11 +94,41 @@ function appendOutput(session: ProcessSession, chunk: Buffer | string): void {
     session.truncated = true;
   }
   try {
-    session.spool.write(text);
+    session.pendingSpoolWrites++;
+    session.spool.write(text, () => {
+      session.pendingSpoolWrites--;
+      if (session.pendingSpoolWrites === 0) {
+        const waiters = session.spoolFlushWaiters.splice(0);
+        for (const waiter of waiters) waiter();
+      }
+    });
   } catch {
+    session.pendingSpoolWrites = Math.max(0, session.pendingSpoolWrites - 1);
+    if (session.pendingSpoolWrites === 0) {
+      const waiters = session.spoolFlushWaiters.splice(0);
+      for (const waiter of waiters) waiter();
+    }
     // The spool file is best effort; the in-memory buffer still has the tail.
   }
+  for (const listener of [...session.outputListeners]) {
+    try {
+      listener(text);
+    } catch {
+      // Live listeners are best effort and must not break process output.
+    }
+  }
   notifyOutput(session);
+}
+
+/** Subscribe to live output chunks from a process session. Returns an unsubscribe function. */
+export function subscribeProcessOutput(
+  session: ProcessSession,
+  listener: (chunk: string) => void
+): () => void {
+  session.outputListeners.add(listener);
+  return () => {
+    session.outputListeners.delete(listener);
+  };
 }
 
 /** Sends a signal to the process group (POSIX) or the child directly. */
@@ -122,11 +168,16 @@ export function startProcessSession(command: string, cwd: string): ProcessSessio
       }
     }
     if (oldest) sessions.delete(oldest.id);
+    else throw new ProcessSessionLimitError();
   }
 
   const id = crypto.randomUUID();
   const spoolPath = path.join(spoolDir(), `${id}.log`);
   const spool = fs.createWriteStream(spoolPath, { mode: 0o600 });
+  const spoolClosed = new Promise<void>((resolve) => {
+    spool.once("close", () => resolve());
+    spool.once("error", () => resolve());
+  });
   const { shell, args } = shellFor(command);
   const child = spawn(shell, args, {
     cwd,
@@ -152,7 +203,11 @@ export function startProcessSession(command: string, cwd: string): ProcessSessio
     timedOut: false,
     waiters: [],
     exitWaiters: [],
+    outputListeners: new Set(),
     spool,
+    spoolClosed,
+    pendingSpoolWrites: 0,
+    spoolFlushWaiters: [],
   };
   sessions.set(id, session);
 
@@ -183,6 +238,59 @@ export function startProcessSession(command: string, cwd: string): ProcessSessio
 
 export function getProcessSession(id: string): ProcessSession | undefined {
   return sessions.get(id);
+}
+
+/**
+ * Return the final output tail for an exec result. When the in-memory buffer
+ * hit its cap, read the tail bytes from the spool file after it has flushed
+ * (for exited sessions) so callers don't snap back to the end of the head
+ * buffer retained for read_process cursors. Falls back to the in-memory buffer
+ * if the spool file cannot be read.
+ */
+export async function readSessionTail(
+  session: ProcessSession,
+  maxBytes: number
+): Promise<string> {
+  if (!session.truncated) return session.output;
+  if (maxBytes <= 0) return "";
+  if (!session.running) {
+    await session.spoolClosed;
+  } else if (session.pendingSpoolWrites > 0) {
+    await new Promise<void>((resolve) => {
+      let done = false;
+      let timer: NodeJS.Timeout | undefined;
+      const finish = (): void => {
+        if (done) return;
+        done = true;
+        if (timer !== undefined) clearTimeout(timer);
+        const index = session.spoolFlushWaiters.indexOf(finish);
+        if (index >= 0) session.spoolFlushWaiters.splice(index, 1);
+        resolve();
+      };
+      timer = setTimeout(finish, SPOOL_FLUSH_TIMEOUT_MS);
+      timer.unref?.();
+      session.spoolFlushWaiters.push(finish);
+    });
+  }
+  try {
+    const handle = await fs.promises.open(session.spoolPath, "r");
+    try {
+      const { size } = await handle.stat();
+      if (size === 0) return "";
+      const length = Math.min(size, maxBytes);
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, size - length);
+      let start = 0;
+      if (size > length) {
+        while (start < bytesRead && (buffer[start]! & 0xc0) === 0x80) start++;
+      }
+      return buffer.subarray(start, bytesRead).toString("utf8");
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return session.output;
+  }
 }
 
 export function removeProcessSession(id: string): void {
@@ -237,8 +345,12 @@ function statusLine(session: ProcessSession): string {
 /** Starts a persistent process session. */
 export async function startProcess(
   args: z.infer<typeof startProcessSchema>,
-  ctx: FsToolContext
+  ctx: FsToolContext,
+  signal?: AbortSignal
 ): Promise<DeviceToolResult> {
+  if (signal?.aborted) {
+    return errorResult("Cancelled: request cancelled.", "The call was cancelled before the process started.");
+  }
   const blocked = checkCommand(ctx.blockedCommands ?? [], args.command);
   if (blocked !== null) {
     return errorResult(
@@ -248,8 +360,19 @@ export async function startProcess(
   }
   const cwdResult = resolveCwd(ctx.workspaceRoots, args.cwd);
   if (!cwdResult.ok) return errorResult(cwdResult.message);
+  if (signal?.aborted) {
+    return errorResult("Cancelled: request cancelled.", "The call was cancelled before the process started.");
+  }
 
-  const session = startProcessSession(args.command, cwdResult.cwd);
+  let session: ProcessSession;
+  try {
+    session = startProcessSession(args.command, cwdResult.cwd);
+  } catch (error) {
+    if (error instanceof ProcessSessionLimitError) {
+      return errorResult(error.message, "Use list_sessions to find one to stop, then retry.");
+    }
+    throw error;
+  }
   return textToolResult(
     `Started process session ${session.id} (pid ${session.child.pid ?? "?"}).\n` +
       `Use read_process with sessionId=${session.id} to read output, send_input to write stdin, ` +

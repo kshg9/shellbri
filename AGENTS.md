@@ -227,17 +227,28 @@ README.md                   Short overview and quick start.
 - Close codes: 4001 revoked, 4002 replaced, 4003 protocol error, 4004
   heartbeat timeout.
 - `DeviceSession` DO: one per device id; newest socket wins (old socket closed
-  with 4002); heartbeat ping every 25s with 10s pong timeout; max 16 pending
-  calls; call timeout is `deadlineMs + 5s`; pending calls fail on disconnect,
-  revoke, or replacement; `lastSeenAt` is stored in DO storage and written to
-  `devices.last_seen_at`.
+  with 4002); heartbeat ping every 25s with 10s pong timeout; up to 32 active
+  calls at once plus a 64-call FIFO queue (rejects only when both are full);
+  deadlines start at acceptance with a 15s queue-wait cap, and promoted queued
+  calls forward only their remaining budget; call timeout is
+  `deadlineMs + 5s`; pending/queued calls fail on disconnect, revoke, or
+  replacement; `lastSeenAt` is stored in DO storage and written to
+  `devices.last_seen_at`. Caller-supplied call ids are rejected if already
+  active/queued; `cancelCall(id, reason)` resolves a queued/active call, sends
+  `{type: "cancel", id, reason}`, frees the slot immediately, and records a
+  short-lived tombstone for cancels that race ahead of registration.
 - The DO keeps socket/pending state in memory (not hibernatable). Eviction
   drops the socket and fails pending calls; the daemon reconnects.
+- MCP tool handlers check `ctx.mcpReq.signal` before device resolution and
+  forward it through `callDeviceTool`: aborting a modern per-request HTTP call
+  or a legacy stateless/connection call invokes the DO's `cancelCall` (kept
+  alive with `waitUntil`), and the abort listener is removed in `finally`.
 - CLI daemon (`daemon.ts`): connects with the bearer header, sends `hello`
   with `capabilities: [...LOCAL_TOOLS]`, answers `ping`, runs `call` messages,
-  aborts on `cancel`, reconnects with bounded exponential backoff (1s→30s,
-  jitter). 401 and close codes 4001/4002/4003 are fatal; heartbeat timeout and
-  network errors reconnect.
+  and a wire `cancel` invokes `cancelCall(id, reason)` to kill in-flight
+  `exec`/`start_process` and tracked process sessions; reconnects with bounded
+  exponential backoff (1s→30s, jitter). 401 and close codes 4001/4002/4003 are
+  fatal; heartbeat timeout and network errors reconnect.
 - No chunking yet: frames are single JSON messages; CLI `maxPayload` is
   32 MiB. Large file/command payloads are bounded by tool schemas and
   truncation, not by a chunked envelope.
@@ -246,16 +257,23 @@ README.md                   Short overview and quick start.
 
 - `events.ts` defines a typed `DaemonEventBus`: `ws:status` (`connecting`,
   `online`, `reconnecting`, `offline` plus device info), `tool:start`
-  (`callId`, `tool`, `summary`, `args`, `startedAt`), `tool:end` (`callId`,
-  `status: ok|error|blocked`, `durationMs`, `resultPreview`, optional `diff` and
-  `output`), and `daemon:paused`. `DeviceDaemon` emits every event; listeners are
-  isolated so UI/audit failures never break the transport.
+  (`callId`, `tool`, `summary`, `args`, `startedAt`), `tool:output` (`callId`,
+  bounded rolling tail `output`, `totalLines`; throttled ~100ms for active
+  `exec` only), `tool:end` (`callId`, `status: ok|error|blocked`, `durationMs`,
+  `resultPreview`, optional `diff`, `output`, and explicit `exitCode`/
+  `exitLabel` for `exec`), and `daemon:paused`. `DeviceDaemon` emits every event;
+  listeners are isolated so UI/audit failures never break the transport. The
+  live-output timer is cleared in `handleCall`'s `finally` before `tool:end`,
+  and large command `output` keeps the tail (`[truncated]` marker) rather than
+  a small head cap so bounded results still reach `TuiSpool` (16 KiB threshold).
 - `DeviceDaemon.setPaused`/`togglePaused` gate new calls before dispatch: they
   return `isError: true` with `Daemon paused by user` and stay `blocked` without
-  closing the WebSocket. `cancelCall(callId)` aborts an active `exec` (SIGTERM,
-  then SIGKILL via `runExec`) or sends SIGTERM to an active `start_process`
-  session. `fs-tools.ts` calls `FsToolContext.onDiff` for `write`/`edit` so the
-  TUI can show a unified diff without changing MCP tool output.
+  closing the WebSocket. `cancelCall(callId, reason?)` aborts an active `exec`
+  (SIGTERM, then SIGKILL via `runExec`), aborts/cancels an in-flight
+  `start_process` before spawn (or sends SIGTERM to its tracked process
+  session), and kills tracked process sessions. `fs-tools.ts` calls
+  `FsToolContext.onDiff` for `write`/`edit` so the TUI can show a unified diff
+  without changing MCP tool output.
 - `audit.ts` subscribes to `tool:start`/`tool:end` and appends one JSONL record
   per completed/blocked/failed call to `<configDir>/audit.jsonl` (`0o600`):
   `timestamp`, `tool`, `summary`, `status`, `durationMs`. It never stores raw
@@ -270,8 +288,15 @@ README.md                   Short overview and quick start.
   previews for `edit`/`write`, and amber `BLOCKED` badges. Calls newest-at-bottom
   auto-tail; `Up`/`Down` or `j`/`k` always navigate the stream. `Enter`
   expands/collapses the selected card inline (full command + up to 30 lines of
-  output/diff with a remaining-lines hint), `z` opens a read-only pager for the
-  selected card (`j`/`k`, `Ctrl+D`/`Ctrl+U`; `Esc`/`z` back), `/` runs a live
+  output/diff; command cards show the latest lines with an
+  `… N earlier lines (z pager)` hint at top, other cards keep the head with a
+  remaining-lines hint), `z` opens a read-only pager for the selected card
+  (`j`/`k`, `Ctrl+D`/`Ctrl+U`; `Esc`/`z` back). The pager opens command cards at
+  the tail, follows live tail output while at the bottom, and holds position
+  once scrolled up; a running command reads its bounded live buffer (never the
+  process spool), while finished cards load/cache the full `TuiSpool` content
+  and invalidate on callId/`tool:end`. Command spool previews keep the tail and
+  non-command previews keep the head. `/` runs a live
   filter (`Esc` clears, `Enter` keeps), `p` pauses, `x` kills a selected
   `exec`/`start_process`, and `q`/Ctrl+C restores the terminal, stops the
   daemon, and exits 0. Footer:
@@ -292,12 +317,16 @@ listing names/ids. Offline devices return a "start the daemon" message.
 
 - `exec` — shell command via `exec.ts`/`process-sessions.ts`; `yieldTimeMs`
   (default 10s) returns a `sessionId` if still running; `timeoutMs` kill budget
-  (default 30s, max 120s); output spooled to a temp file; bounded result.
+  (default 30s, max 120s); output spooled to a temp file; bounded result keeps
+  the tail with the exit/timeout/cancel header outside and an
+  `[earlier output truncated; …; full log: <path>]` notice.
 - `start_process`, `read_process`, `send_input`, `stop_process`,
   `list_sessions` — persistent process sessions (`process-sessions.ts`).
-  `read_process` uses an opaque cursor; max 16 sessions; 2 MiB output cap;
-  spool dir `os.tmpdir()/shellbri-sessions`; 10-minute TTL after exit; stop
-  sends signal then SIGKILL after 2s grace.
+  `read_process` uses an opaque cursor; max 32 sessions (oldest finished
+  evicted first; clear error when all 32 are running); 2 MiB output cap; spool
+  dir `os.tmpdir()/shellbri-sessions`; 10-minute TTL after exit; stop sends
+  signal then SIGKILL after 2s grace. `start_process` checks its abort signal
+  before spawning and returns `Cancelled: request cancelled.` if cancelled.
 - `read`, `write`, `edit`, `ls` — `fs-tools.ts`. Paths resolve against the
   primary workspace root, realpath-checked to stay inside workspace roots;
   blocked paths (config dir, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`,
@@ -305,16 +334,20 @@ listing names/ids. Offline devices return a "start the daemon" message.
   `device.json` are refused. `read` is 1-based line offset with a `next`
   cursor; `write` creates parents, supports `append`, atomic replace preserving
   mode; `edit` takes `edits[]` exact unique non-overlapping replacements
-  against the original file and returns a unified diff via `diff`.
+  against the original file and returns a unified diff via `diff`. `write`
+  (including append) and `edit` take an in-process per-path mutex keyed by the
+  canonical resolved path (covering stat/read previous content/mode through
+  rename) so concurrent mutations serialize; reads and exec stay unlocked.
 - `find`, `grep`, `get_more_results`, `stop_search` — `search-sessions.ts`.
   Requires `fd` and `rg` on the device; missing binaries return actionable
   install instructions. Sessions: max 32, 10-minute TTL, default page 100,
   max 1000, result cap 1000.
 - `get_config` — non-secret policy JSON from `policy.ts` (`describePolicy`).
 - Shared truncation contract (`truncate.ts`): 2000 lines / 50 KiB, whichever
-  first, never partial lines, with continuation notices. Tool errors are
-  `isError: true` results with actionable text, not protocol errors or stack
-  traces.
+  first, whole lines except safe oversized single-line handling, with
+  continuation notices (`truncateHead` for read/search; `truncateTail` for
+  `exec` results). Tool errors are `isError: true` results with actionable
+  text, not protocol errors or stack traces.
 - Local policy (`policy.ts`) is defense-in-depth, not a sandbox: default
   blocked command regexes plus `SHELLBRI_BLOCKED_COMMANDS` (one regex per
   line). `exec` runs with the daemon user's permissions.

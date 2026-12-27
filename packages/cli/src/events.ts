@@ -21,6 +21,14 @@ export interface ToolStartEvent {
   startedAt: number;
 }
 
+export interface ToolOutputEvent {
+  callId: string;
+  /** Bounded rolling tail of output produced so far. */
+  output: string;
+  /** Total output lines observed (including lines that rolled out of the buffer). */
+  totalLines: number;
+}
+
 export interface ToolEndEvent {
   callId: string;
   status: ToolStatus;
@@ -28,6 +36,8 @@ export interface ToolEndEvent {
   resultPreview: string;
   diff?: string;
   output?: string;
+  exitCode?: number;
+  exitLabel?: string;
 }
 
 export interface DaemonPausedEvent {
@@ -37,6 +47,7 @@ export interface DaemonPausedEvent {
 export interface DaemonEventMap {
   "ws:status": WsStatusEvent;
   "tool:start": ToolStartEvent;
+  "tool:output": ToolOutputEvent;
   "tool:end": ToolEndEvent;
   "daemon:paused": DaemonPausedEvent;
 }
