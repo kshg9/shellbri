@@ -210,8 +210,8 @@ describe("AuditState Pi-style card rendering", () => {
     expect(lines[lines.length - 3]).toBe("─".repeat(140));
     const footerStatus = lines[lines.length - 2]!;
     const footerHints = lines[lines.length - 1]!;
-    expect(footerStatus).toContain("2/2 · 1 err · ● laptop · online");
-    expect(footerStatus.trimEnd().endsWith("● laptop · online")).toBe(true);
+    expect(footerStatus).toContain("2/2 · 1 err · laptop · online");
+    expect(footerStatus.trimEnd().endsWith("laptop · online")).toBe(true);
     expect(footerHints).toBe(
       "[jk] nav  [enter] expand  [ctrl+o] all  [ctrl+g] edit  [/] filter  [p] pause  [x] kill  [q] quit"
     );
@@ -819,8 +819,8 @@ describe("AuditState responsive footer and layout", () => {
     expect(lines).toHaveLength(36);
     expect(lines[33]).toBe("─".repeat(160));
     expect(lines[34]!.startsWith(`~${path.sep}Projects${path.sep}pers${path.sep}mcp`)).toBe(true);
-    expect(lines[34]).toContain("12/12 · 2 err · expanded · ● laptop · online");
-    expect(lines[34]!.trimEnd().endsWith("● laptop · online")).toBe(true);
+    expect(lines[34]).toContain("12/12 · 2 err · expanded · laptop · online");
+    expect(lines[34]!.trimEnd().endsWith("laptop · online")).toBe(true);
     expect(lines[35]).toBe(
       "[jk] nav  [enter] expand  [ctrl+o] all  [ctrl+g] edit  [/] filter  [p] pause  [x] kill  [q] quit"
     );
@@ -839,25 +839,21 @@ describe("AuditState responsive footer and layout", () => {
     state.toggleExpandAll();
 
     const online = render(state, 160, 20, true).join("\n");
-    expect(online).toContain("\x1b[32m●\x1b[39m");
     expect(online).toContain("\x1b[32monline\x1b[39m");
     expect(online).toContain("\x1b[31m2 err\x1b[39m");
     expect(online).toContain("\x1b[36mexpanded\x1b[39m");
 
     state.wsStatus = "reconnecting";
     const reconnecting = render(state, 160, 20, true).join("\n");
-    expect(reconnecting).toContain("\x1b[33m●\x1b[39m");
     expect(reconnecting).toContain("\x1b[33mreconnecting\x1b[39m");
 
     state.wsStatus = "offline";
     const offline = render(state, 160, 20, true).join("\n");
-    expect(offline).toContain("\x1b[31m●\x1b[39m");
     expect(offline).toContain("\x1b[31moffline\x1b[39m");
 
     state.wsStatus = "online";
     state.applyPaused({ paused: true });
     const paused = render(state, 160, 20, true).join("\n");
-    expect(paused).toContain("\x1b[33m●\x1b[39m");
     expect(paused).toContain("\x1b[33mpaused\x1b[39m");
   });
 
@@ -867,8 +863,8 @@ describe("AuditState responsive footer and layout", () => {
     const lines = render(state, 120, 12, false, 1_100);
     const footer = lines[lines.length - 2]!;
     expect(footer).toContain("read-only");
-    expect(footer).toContain("● laptop · online");
-    expect(footer.trimEnd().endsWith("● laptop · online")).toBe(true);
+    expect(footer).toContain("laptop · online");
+    expect(footer.trimEnd().endsWith("laptop · online")).toBe(true);
 
     const colored = render(state, 120, 12, true, 1_100).join("\n");
     expect(colored).toContain("\x1b[36mread-only\x1b[39m");
@@ -882,7 +878,7 @@ describe("AuditState responsive footer and layout", () => {
     const narrow = render(state, 40, 10, false, 1_100);
     const narrowFooter = narrow[narrow.length - 2]!;
     expect(narrowFooter).toContain("read-only");
-    expect(narrowFooter).toContain("● laptop · online");
+    expect(narrowFooter).toContain("laptop · online");
     expect(visibleWidth(narrowFooter)).toBeLessThanOrEqual(40);
   });
 
@@ -899,8 +895,8 @@ describe("AuditState responsive footer and layout", () => {
     expect(half).toHaveLength(36);
     expect(half[33]).toBe("─".repeat(78));
     expect(half[34]!.startsWith(`~${path.sep}Projects${path.sep}pers${path.sep}mcp`)).toBe(true);
-    expect(half[34]).toContain("● laptop · online");
-    expect(half[34]!.trimEnd().endsWith("1/1 · ● laptop · online")).toBe(true);
+    expect(half[34]).toContain("laptop · online");
+    expect(half[34]!.trimEnd().endsWith("1/1 · laptop · online")).toBe(true);
     expect(half[35]).toBe(compact);
     expect(half[35]).not.toContain("…");
     for (const line of half) expect(visibleWidth(line)).toBeLessThanOrEqual(78);
@@ -909,8 +905,8 @@ describe("AuditState responsive footer and layout", () => {
     expect(narrow).toHaveLength(24);
     expect(narrow[21]).toBe("─".repeat(72));
     expect(narrow[22]!.startsWith(`~${path.sep}Projects${path.sep}pers${path.sep}mcp`)).toBe(true);
-    expect(narrow[22]).toContain("● laptop · online");
-    expect(narrow[22]!.trimEnd().endsWith("1/1 · ● laptop · online")).toBe(true);
+    expect(narrow[22]).toContain("laptop · online");
+    expect(narrow[22]!.trimEnd().endsWith("1/1 · laptop · online")).toBe(true);
     expect(narrow[23]).toBe(
       "jk nav  ⏎ expand  ^o all  ^g edit  / filter  p pause  x kill  q quit"
     );
@@ -941,8 +937,8 @@ describe("AuditState responsive footer and layout", () => {
     const statusRow = lines[lines.length - 2]!;
     expect(statusRow.startsWith("~")).toBe(true);
     expect(statusRow).toContain("…");
-    expect(statusRow).toContain("● laptop · online");
-    expect(statusRow.trimEnd().endsWith("0/0 · ● laptop · online")).toBe(true);
+    expect(statusRow).toContain("laptop · online");
+    expect(statusRow.trimEnd().endsWith("0/0 · laptop · online")).toBe(true);
     expect(visibleWidth(statusRow)).toBe(40);
     for (const line of lines) expect(visibleWidth(line)).toBeLessThanOrEqual(40);
   });
@@ -958,16 +954,16 @@ describe("AuditState responsive footer and layout", () => {
     const ultra = render(state, 50, 12, false);
     expect(ultra).toHaveLength(12);
     expect(ultra[9]).toBe("─".repeat(50));
-    expect(ultra[10]).toContain("● laptop · online");
-    expect(ultra[10]!.trimEnd().endsWith("2/2 · ● laptop · online")).toBe(true);
+    expect(ultra[10]).toContain("laptop · online");
+    expect(ultra[10]!.trimEnd().endsWith("2/2 · laptop · online")).toBe(true);
     expect(ultra[11]).toBe("jk nav · ⏎ expand · ^g edit · / filter · q quit");
     expect(ultra[11]).not.toContain("…");
     for (const line of ultra) expect(visibleWidth(line)).toBeLessThanOrEqual(50);
 
     const short = render(state, 30, 4, false);
     expect(short).toHaveLength(4);
-    expect(short[3]).toContain("● laptop · online");
-    expect(short[3]!.trimEnd().endsWith("2/2 · ● laptop · online")).toBe(true);
+    expect(short[3]).toContain("laptop · online");
+    expect(short[3]!.trimEnd().endsWith("2/2 · laptop · online")).toBe(true);
     expect(short.join("\n")).not.toContain("jk nav");
     for (const line of short) expect(visibleWidth(line)).toBeLessThanOrEqual(30);
   });
@@ -982,7 +978,7 @@ describe("AuditState responsive footer and layout", () => {
 
     const row5 = render(state, 80, 5, false);
     expect(row5).toHaveLength(5);
-    expect(row5[4]).toContain("● laptop · online");
+    expect(row5[4]).toContain("laptop · online");
     expect(row5[4]).not.toContain("jk nav");
   });
 
@@ -1019,15 +1015,15 @@ describe("AuditState responsive footer and layout", () => {
     ).toBe(true);
     expect(filtered[10]!.trimEnd().endsWith("1/3 matches")).toBe(true);
     expect(filtered[10]).not.toContain("[jk]");
-    expect(filtered[11]).toContain("● laptop · online");
-    expect(filtered[11]!.trimEnd().endsWith("1/3 · ● laptop · online")).toBe(true);
+    expect(filtered[11]).toContain("laptop · online");
+    expect(filtered[11]!.trimEnd().endsWith("1/3 · laptop · online")).toBe(true);
     for (const line of filtered) expect(visibleWidth(line)).toBeLessThanOrEqual(80);
 
     const fullscreenFiltering = render(state, 160, 36, false);
     expect(fullscreenFiltering).toHaveLength(36);
     expect(fullscreenFiltering[34]!.startsWith("> read")).toBe(true);
     expect(fullscreenFiltering[34]!.trimEnd().endsWith("1/3 matches")).toBe(true);
-    expect(fullscreenFiltering[35]).toContain("● laptop · online");
+    expect(fullscreenFiltering[35]).toContain("laptop · online");
     expect(fullscreenFiltering[35]).not.toContain("[jk] nav");
   });
 
@@ -1061,18 +1057,18 @@ describe("AuditState responsive footer and layout", () => {
     expect(top).toHaveLength(36);
     expect(top[33]).toBe("─".repeat(160));
     expect(top[34]!.startsWith(`~${path.sep}Projects${path.sep}pers${path.sep}mcp`)).toBe(true);
-    expect(top[34]).toContain("● laptop · online");
-    expect(top[34]!.trimEnd().endsWith("pager · L10-42/42 · ● laptop · online")).toBe(true);
+    expect(top[34]).toContain("laptop · online");
+    expect(top[34]!.trimEnd().endsWith("pager · L10-42/42 · laptop · online")).toBe(true);
     expect(top[35]).toBe("[j/k] scroll  [ctrl+d/u] page  [ctrl+g] edit  [esc/z] back");
     for (const line of top) expect(visibleWidth(line)).toBeLessThanOrEqual(160);
 
     state.scrollPager(-1_000);
     const upper = render(state, 160, 36, false);
-    expect(upper[34]!.trimEnd().endsWith("pager · L1-33/42 · ● laptop · online")).toBe(true);
+    expect(upper[34]!.trimEnd().endsWith("pager · L1-33/42 · laptop · online")).toBe(true);
 
     state.scrollPager(1_000);
     const bottom = render(state, 160, 36, false);
-    expect(bottom[34]!.trimEnd().endsWith("pager · L10-42/42 · ● laptop · online")).toBe(true);
+    expect(bottom[34]!.trimEnd().endsWith("pager · L10-42/42 · laptop · online")).toBe(true);
   });
 
   it("keeps output line counts and widths valid across narrow and short sizes", () => {
@@ -1293,6 +1289,139 @@ describe("AuditState spooling and editor snapshots", () => {
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("renders multiline exec commands as fenced sh blocks and strips ANSI from output", () => {
+    const snapshot = formatCallSnapshot({
+      callId: "exec-1",
+      tool: "exec",
+      summary: "pnpm check",
+      args: {
+        command: 'export PATH="/nix/bin:$PATH"\npnpm check',
+        cwd: "typst-mcp",
+        timeoutMs: 120_000,
+      },
+      startedAt: 3_000,
+      status: "ok",
+      durationMs: 17_700,
+      output: "exit: 0\n\x1b[1m\x1b[32m✓\x1b[39m\x1b[22m test/core.spec.ts \x1b[2m(8 tests)\x1b[22m\r\n",
+    });
+
+    expect(snapshot).toContain('command:\n```sh\nexport PATH="/nix/bin:$PATH"\npnpm check\n```');
+    expect(snapshot).toContain('  "cwd": "typst-mcp"');
+    expect(snapshot).not.toContain("\\npnpm check");
+    expect(snapshot).toContain("✓ test/core.spec.ts (8 tests)");
+    expect(snapshot).not.toContain("\x1b[");
+    expect(snapshot).not.toContain("[32m");
+  });
+});
+
+describe("mouse accessibility", () => {
+  const mouseEvent = (
+    overrides: Partial<{
+      type: "press" | "release" | "move" | "drag" | "click" | "wheel";
+      button: "left" | "middle" | "right" | "none";
+      x: number;
+      y: number;
+      wheelDelta: number;
+    }>
+  ) => ({
+    type: overrides.type ?? "click",
+    button: overrides.button ?? "left",
+    x: overrides.x ?? 4,
+    y: overrides.y ?? 0,
+    screenX: overrides.x ?? 4,
+    screenY: overrides.y ?? 0,
+    width: 80,
+    height: 20,
+    shift: false,
+    alt: false,
+    ctrl: false,
+    ...(overrides.wheelDelta !== undefined ? { wheelDelta: overrides.wheelDelta } : {}),
+  });
+
+  it("selects on first click, expands on second click, and collapses on third click without swallowing press", () => {
+    const state = new AuditState();
+    state.applyToolStart(start("1", "exec", "echo one", 1_000, { command: "echo one" }));
+    state.applyToolEnd({ callId: "1", status: "ok", durationMs: 5, resultPreview: "ok", output: "line a\nline b" });
+    state.applyToolStart(start("2", "read", "README.md", 2_000, { path: "README.md" }));
+    state.applyToolEnd({ callId: "2", status: "ok", durationMs: 4, resultPreview: "ok", output: "hello" });
+
+    let renders = 0;
+    const component = new AuditComponent({
+      state,
+      rows: () => 20,
+      color: () => false,
+      onChange: () => {
+        renders += 1;
+      },
+      onTogglePause: () => {},
+      onKillCall: () => {},
+      onQuit: () => {},
+    });
+
+    // Initial render in follow mode selects card 2; card 1 sits at rows 0..2.
+    component.render(80);
+    expect(state.selected()?.callId).toBe("2");
+    expect(state.cardAtRow(1)).toBe("1");
+
+    // Press is left unhandled so click-and-drag still triggers TuiAltScreen text selection.
+    expect(component.handleMouse(mouseEvent({ type: "press", y: 1 }))).toBeUndefined();
+
+    // 1st click on unselected card 1 -> selects card 1, still collapsed.
+    expect(component.handleMouse(mouseEvent({ type: "click", y: 1 }))).toEqual({ handled: true });
+    expect(state.selected()?.callId).toBe("1");
+    expect(state.expandedId).toBeNull();
+    component.render(80);
+
+    // 2nd click on already-selected card 1 -> expands card 1.
+    expect(component.handleMouse(mouseEvent({ type: "click", y: 1 }))).toEqual({ handled: true });
+    expect(state.selected()?.callId).toBe("1");
+    expect(state.expandedId).toBe("1");
+    component.render(80);
+
+    // 3rd click on already-selected expanded card 1 -> collapses card 1.
+    expect(component.handleMouse(mouseEvent({ type: "click", y: 1 }))).toEqual({ handled: true });
+    expect(state.selected()?.callId).toBe("1");
+    expect(state.expandedId).toBeNull();
+    expect(renders).toBe(3);
+  });
+
+  it("scrolls card selection in stream mode and scrolls lines in pager mode with wheel events", () => {
+    const state = new AuditState();
+    const bigOutput = Array.from({ length: 40 }, (_, i) => `row ${i}`).join("\n");
+    state.applyToolStart(start("1", "read", "a.txt", 1_000, { path: "a.txt" }));
+    state.applyToolEnd({ callId: "1", status: "ok", durationMs: 3, resultPreview: "ok", output: bigOutput });
+    state.applyToolStart(start("2", "read", "b.txt", 2_000, { path: "b.txt" }));
+    state.applyToolEnd({ callId: "2", status: "ok", durationMs: 3, resultPreview: "ok", output: "b" });
+
+    const component = new AuditComponent({
+      state,
+      rows: () => 15,
+      color: () => false,
+      onChange: () => {},
+      onTogglePause: () => {},
+      onKillCall: () => {},
+      onQuit: () => {},
+    });
+    component.render(80);
+    expect(state.selected()?.callId).toBe("2");
+
+    // Wheel up selects previous card.
+    expect(component.handleMouse(mouseEvent({ type: "wheel", button: "none", wheelDelta: -1 }))).toEqual({
+      handled: true,
+    });
+    expect(state.selected()?.callId).toBe("1");
+
+    // Open pager and wheel down to scroll output lines.
+    state.togglePager();
+    const before = component.render(80);
+    expect(before[before.length - 2]).toContain("pager · L1-");
+    expect(component.handleMouse(mouseEvent({ type: "wheel", button: "none", wheelDelta: 3 }))).toEqual({
+      handled: true,
+    });
+    const after = component.render(80);
+    expect(after[after.length - 2]).toContain("pager · L4-");
   });
 });
 

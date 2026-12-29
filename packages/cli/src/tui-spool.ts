@@ -25,6 +25,28 @@ function sanitizeLine(text: string): string {
   return replaceControlCharacters(stripTerminalSequences(withTabs)).replace(/\s+$/, "");
 }
 
+function sanitizeSnapshotText(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) =>
+      stripTerminalSequences(line)
+        // Strip non-printable C0/DEL control bytes while preserving tabs.
+        .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, "")
+        .replace(/[ \t]+$/, "")
+    )
+    .join("\n");
+}
+
+function fencedBlock(content: string, lang = ""): string {
+  let longest = 0;
+  for (const match of content.matchAll(/`+/g)) {
+    if (match[0].length > longest) longest = match[0].length;
+  }
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}${lang}\n${content}\n${fence}`;
+}
+
 function countTextLines(text: string): number {
   const lines = text.replace(/\r\n?/g, "\n").split("\n").map(sanitizeLine);
   while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
@@ -207,15 +229,30 @@ export function formatCallSnapshot(
     `timestamp: ${new Date(entry.startedAt).toISOString()}`,
     `duration: ${formatDuration(entry.durationMs ?? 0)}`,
     `callId: ${entry.callId}`,
-    "",
-    "args:",
-    prettyArgs(entry.args),
   ];
+
+  const remainingArgs: Record<string, unknown> = {};
+  const blockArgs: Array<{ key: string; value: string; lang: string }> = [];
+  for (const [key, value] of Object.entries(entry.args)) {
+    const isCmd = isCommandTool(entry.tool) && key === "command";
+    if (typeof value === "string" && (value.includes("\n") || (isCmd && value.includes('"')))) {
+      blockArgs.push({ key, value: sanitizeSnapshotText(value), lang: isCmd ? "sh" : "" });
+    } else {
+      remainingArgs[key] = value;
+    }
+  }
+
+  for (const block of blockArgs) {
+    lines.push("", `${block.key}:`, fencedBlock(block.value, block.lang));
+  }
+  if (Object.keys(remainingArgs).length > 0 || blockArgs.length === 0) {
+    lines.push("", "args:", prettyArgs(remainingArgs));
+  }
   if (diff !== undefined && diff.length > 0) {
-    lines.push("", "diff:", diff);
+    lines.push("", "diff:", sanitizeSnapshotText(diff));
   }
   if (output !== undefined && output.length > 0) {
-    lines.push("", "output:", output);
+    lines.push("", "output:", sanitizeSnapshotText(output));
   }
   return `${lines.join("\n")}\n`;
 }

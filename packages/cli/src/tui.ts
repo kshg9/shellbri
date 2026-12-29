@@ -5,7 +5,7 @@ import path from "node:path";
 import {
   CURSOR_MARKER,
   ProcessTerminal,
-  TuiMainScreen,
+  TuiAltScreen,
   matchesKey,
   renderFakeCursor,
   replaceControlCharacters,
@@ -15,6 +15,8 @@ import {
   wrapTextWithAnsi,
   type Component,
   type TUI,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
 } from "@earendil-works/pi-tui";
 import type {
   DaemonEventBus,
@@ -459,6 +461,7 @@ export class AuditState {
     lines: string[];
     totalLines: number;
   } | null = null;
+  private renderedCardRows: Array<{ callId: string; startRow: number; endRow: number }> = [];
   private readonly spool = new TuiSpool();
 
   get isFollowing(): boolean {
@@ -653,6 +656,50 @@ export class AuditState {
     this.setFilter(chars.join(""));
   }
 
+  /** Return the callId of the card rendered at the given viewport row, if any. */
+  cardAtRow(row: number): string | undefined {
+    for (const item of this.renderedCardRows) {
+      if (row >= item.startRow && row < item.endRow) return item.callId;
+    }
+    return undefined;
+  }
+
+  /**
+   * Handle a left click at a viewport row:
+   * - Clicking an unselected card selects it (collapsing any other expanded card in compact mode).
+   * - Clicking an already-selected collapsed card expands it.
+   * - Clicking an already-selected expanded card collapses it.
+   */
+  clickRow(row: number): boolean {
+    if (this.pagerOpen) return false;
+    const callId = this.cardAtRow(row);
+    if (callId === undefined) return false;
+    const list = this.filtered();
+    const index = list.findIndex((entry) => entry.callId === callId);
+    if (index < 0) return false;
+
+    const current = this.selected();
+    if (current?.callId !== callId) {
+      if (!this.expandAll && this.expandedId !== null) {
+        this.expandedId = null;
+      }
+      this.selectedId = callId;
+      this.following = index === list.length - 1;
+      return true;
+    }
+
+    if (this.expandedId === callId) {
+      this.expandedId = null;
+    } else if (this.expandAll) {
+      this.expandAll = false;
+      this.expandedId = null;
+    } else {
+      this.expandedId = callId;
+      this.following = index === list.length - 1;
+    }
+    return true;
+  }
+
   /** Expand or collapse the selected card inline. */
   toggleExpand(): void {
     const entry = this.selected();
@@ -735,6 +782,7 @@ export class AuditState {
         ? this.entries.find((entry) => entry.callId === this.pagerCallId)
         : undefined;
     if (pagerEntry !== undefined) {
+      this.renderedCardRows = [];
       return this.renderPager(pagerEntry, safeWidth, rows, color, now);
     }
 
@@ -766,6 +814,8 @@ export class AuditState {
       for (let index = 0; index < contentRows; index++) {
         out.push(streamLines[index] ?? " ".repeat(safeWidth));
       }
+    } else {
+      this.renderedCardRows = [];
     }
     if (separatorRows === 1) {
       out.push(this.separatorLine(rows, safeWidth, color));
@@ -820,7 +870,7 @@ export class AuditState {
     const workspace = formatWorkspaceForFooter(this.workspaceRoots);
     const code = statusColorCode(status);
     const sep = styleDim(" · ", color);
-    const statusSegment = `${styleFg("●", code, color)} ${styleDim(device, color)}${sep}${styleFg(status, code, color)}`;
+    const statusSegment = `${styleDim(device, color)}${sep}${styleFg(status, code, color)}`;
 
     // Keep the device/status cluster pinned to the right edge; include as many
     // optional detail groups as fit, dropping whole low-priority groups first.
@@ -926,6 +976,7 @@ export class AuditState {
     color: boolean,
     now: number
   ): string[] {
+    this.renderedCardRows = [];
     if (list.length === 0) {
       const message =
         this.filter.trim().length > 0 ? "(no matching calls)" : "Waiting for tool calls...";
@@ -975,8 +1026,13 @@ export class AuditState {
     const paint = (index: number, out: string[]): void => {
       const entry = list[index]!;
       const selected = selectedEntry !== undefined && entry.callId === selectedEntry.callId;
+      const startRow = out.length;
       for (const line of linesFor(index)) {
         out.push(paintCardLine(line, width, selected, entry.status, color));
+      }
+      const endRow = Math.min(contentRows, out.length);
+      if (startRow < contentRows && endRow > startRow) {
+        this.renderedCardRows.push({ callId: entry.callId, startRow, endRow });
       }
     };
 
@@ -1001,10 +1057,15 @@ export class AuditState {
 
     const selectedLines = linesFor(selectedIndex);
     if (selectedLines.length >= contentRows) {
-      const selectedStatus = list[selectedIndex]!.status;
+      const selectedItem = list[selectedIndex]!;
+      this.renderedCardRows.push({
+        callId: selectedItem.callId,
+        startRow: 0,
+        endRow: contentRows,
+      });
       return selectedLines
         .slice(0, contentRows)
-        .map((line) => paintCardLine(line, width, true, selectedStatus, color));
+        .map((line) => paintCardLine(line, width, true, selectedItem.status, color));
     }
 
     const above: Array<{ index: number; lines: string[] }> = [];
@@ -1437,6 +1498,31 @@ export class AuditComponent implements Component {
     // Render output is derived from current state on every frame.
   }
 
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    const { state } = this.handlers;
+    if (event.type === "wheel") {
+      const delta = event.wheelDelta ?? 0;
+      if (delta === 0) return undefined;
+      if (state.pagerOpen) {
+        state.scrollPager(delta);
+      } else {
+        state.moveSelection(delta > 0 ? 1 : -1);
+      }
+      this.handlers.onChange();
+      return { handled: true };
+    }
+    // Follow Pi's MouseRegion pattern: only consume `click` (not `press`),
+    // so click-and-drag still falls through to TuiAltScreen's native text selection.
+    if (event.type === "click" && event.button === "left") {
+      if (!state.pagerOpen && state.clickRow(event.y)) {
+        this.handlers.onChange();
+        return { handled: true };
+      }
+      return undefined;
+    }
+    return undefined;
+  }
+
   handleInput(data: string): void {
     const { state } = this.handlers;
     if (matchesKey(data, "ctrl+c")) {
@@ -1576,7 +1662,7 @@ export class AuditComponent implements Component {
   }
 }
 
-/** Inline main-screen TUI (no alt-screen) mounted by `shellbri daemon` / `connect`. */
+/** Fullscreen alt-screen audit TUI (with mouse support) mounted by `shellbri daemon` / `connect`. */
 export class AuditTui {
   readonly state = new AuditState();
   private readonly tui: TUI;
@@ -1594,8 +1680,10 @@ export class AuditTui {
     }
     if (options.readOnly !== undefined) this.state.readOnly = options.readOnly;
     const terminal = new ProcessTerminal();
-    this.tui = new TuiMainScreen(terminal);
-    this.tui.setClearOnShrink(true);
+    this.tui = new TuiAltScreen(terminal, false, undefined, {
+      mouse: true,
+      wheelScrollLines: "auto",
+    });
     this.component = new AuditComponent({
       state: this.state,
       rows: () => Math.max(1, terminal.rows),
