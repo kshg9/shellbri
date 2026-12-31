@@ -10,9 +10,8 @@ import {
   providerLabel,
   type Provider,
 } from "./providers";
-import { isAdminIdentity, isInviteOnly, maxUsersLimit } from "./invites";
 import { createSession, sessionCookie } from "./session";
-import { signInOrRegisterUser } from "./users";
+import { signInOptions, signInOrRegisterUser } from "./users";
 
 const LOGIN_STATE_COOKIE = "shellbri_login_state";
 const LOGIN_TTL_SECONDS = 10 * 60;
@@ -143,23 +142,18 @@ export async function finishConsoleLogin(
       codeVerifier: record.verifier,
     });
     const profile = await fetchProfile(routeProvider, accessToken);
-    const result = await signInOrRegisterUser(env.DB, profile, {
-      inviteOnly: isInviteOnly(env),
-      inviteToken: record.invite,
-      maxUsers: maxUsersLimit(env),
-      isAdmin: isAdminIdentity(
-        {
-          login: profile.login,
-          provider: profile.provider,
-          githubId: profile.provider === "github" ? profile.providerId : null,
-        },
-        env
-      ),
-    });
+    const result = await signInOrRegisterUser(
+      env.DB,
+      profile,
+      signInOptions(env, profile, record.invite)
+    );
     if (!result.ok) {
-      const response = errorPage("Invite required", result.error, 403, "/login", "Try signing in again");
-      response.headers.append("Set-Cookie", clearStateCookie);
-      return response;
+      const headers = new Headers();
+      headers.append("Set-Cookie", clearStateCookie);
+      return redirectResponse(
+        `/invite-required?reason=${encodeURIComponent(result.error)}`,
+        headers
+      );
     }
     const sessionToken = await createSession(env.DB, result.user.id);
 

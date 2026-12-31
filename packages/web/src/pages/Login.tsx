@@ -1,10 +1,9 @@
 import { createEffect, For, Show } from "solid-js";
 import { providerLabel, type SessionInfo } from "../api";
-import Alert from "../components/Alert";
+import AuthFrame from "../components/AuthFrame";
 import { ButtonLink } from "../components/Button";
-import { Card } from "../components/Card";
 import Icon from "../components/Icon";
-import Logo from "../components/Logo";
+import StatusBanner from "../components/StatusBanner";
 
 export default function Login(props: { session: SessionInfo | null }) {
   const params = new URLSearchParams(window.location.search);
@@ -19,62 +18,70 @@ export default function Login(props: { session: SessionInfo | null }) {
     return `/login/${provider}?${q.toString()}`;
   };
 
+  const meta = () => {
+    if (props.session?.user) {
+      return `${props.session.user.login} · ${providerLabel(props.session.user.provider)}`;
+    }
+    return `${providers().length > 0 ? providers().map(providerLabel).join(" · ") : "OAuth 2.1"} · console session`;
+  };
+
   createEffect(() => {
     if (props.session?.user) window.location.replace(next);
   });
 
   return (
-    <div class="mx-auto flex w-full max-w-md flex-1 flex-col justify-center">
-      <Card class="gap-6 p-8">
-        <header class="flex flex-col gap-4">
-          <Logo class="h-10 w-10 rounded-[6px]" />
-          <div class="flex flex-col gap-1">
-            <h1 class="font-display text-[32px] font-medium leading-10 tracking-[-0.4px] text-on-surface">
-              Sign in to shellbri
-            </h1>
-            <p class="text-pretty text-[15px] leading-6 text-on-surface-variant">
-              Use your account to manage paired devices and connect MCP clients.
-            </p>
-          </div>
-        </header>
+    <AuthFrame title="Sign in to shellbri" meta={meta()}>
+      <Show when={invite && !error}>
+        <div class="mb-4">
+          <StatusBanner tone="info" title="Invite link detected">
+            Sign in below to activate your account. Invite access is applied when you sign in.
+          </StatusBanner>
+        </div>
+      </Show>
 
-        <Show when={invite && !error}>
-          <Alert tone="info">
-            Invite link detected. Sign in below to activate your account (invite access will be applied when you sign in).
-          </Alert>
-        </Show>
+      <Show when={error}>
+        <div class="mb-4">
+          <StatusBanner tone="error" title="Sign-in failed">
+            {error === "access_denied"
+              ? "Sign-in was cancelled. Try again when you are ready."
+              : "Sign-in failed. Try again."}
+          </StatusBanner>
+        </div>
+      </Show>
 
-        <Show when={error}>
-          <Alert tone="error">
-            {error === "access_denied" ? "Sign-in was cancelled." : "Sign-in failed. Try again."}
-          </Alert>
-        </Show>
+      <Show
+        when={providers().length > 0}
+        fallback={
+          <StatusBanner tone="warning" title="No sign-in provider configured">
+            Add GitHub or Google OAuth credentials to{" "}
+            <code class="font-mono">.dev.vars</code>.
+          </StatusBanner>
+        }
+      >
+        <div class="flex flex-col gap-2">
+          <For each={providers()}>
+            {(provider, index) => (
+              <ButtonLink
+                href={loginHref(provider)}
+                variant={index() === 0 ? "primary" : "secondary"}
+                class="h-10 w-full rounded-[6px] text-ui"
+              >
+                <Icon name={provider === "github" ? "github" : "google"} class="h-4 w-4" />
+                Sign in with {providerLabel(provider)}
+              </ButtonLink>
+            )}
+          </For>
+        </div>
+      </Show>
 
-        <Show
-          when={providers().length > 0}
-          fallback={
-            <Alert tone="warning">
-              No sign-in provider is configured yet. Add GitHub or Google OAuth credentials to{" "}
-              <code class="font-mono">.dev.vars</code>.
-            </Alert>
-          }
-        >
-          <div class="flex flex-col gap-2">
-            <For each={providers()}>
-              {(provider) => (
-                <ButtonLink
-                  href={loginHref(provider)}
-                  variant="primary"
-                  class="w-full"
-                >
-                  <Icon name={provider === "github" ? "github" : "google"} class="h-4 w-4" />
-                  Sign in with {providerLabel(provider)}
-                </ButtonLink>
-              )}
-            </For>
-          </div>
-        </Show>
-      </Card>
-    </div>
+      <div class="mt-4 flex w-full items-center justify-between text-ui text-ink-secondary">
+        <a href="/" class="transition-colors hover:text-ink-primary">
+          Back to overview
+        </a>
+        <a href="/console" class="transition-colors hover:text-ink-primary">
+          Console
+        </a>
+      </div>
+    </AuthFrame>
   );
 }

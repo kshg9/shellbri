@@ -5,11 +5,11 @@ GitHub/Google sign-in, and a local CLI/daemon that runs tools on paired machines
 
 Current state: MCP `ping`, `list_devices`, `exec`, process sessions
 (`start_process`, `read_process`, `send_input`, `stop_process`,
-`list_sessions`), filesystem tools (`read`, `write`, `edit`, `ls`),
-session-based search (`find`, `grep`, `get_more_results`, `stop_search`), and
-`get_config`; OAuth discovery, consent page, GitHub/Google sign-in, a SolidJS +
-DaisyUI web console, device pairing, and a `shellbri` CLI that pairs a machine
-and keeps it connected over a WebSocket.
+`list_sessions`), filesystem tools (`read`, `attach_file`, `write`, `edit`,
+`ls`), session-based search (`find`, `grep`, `get_more_results`, `stop_search`),
+and `get_config`; OAuth discovery, consent page, GitHub/Google sign-in, a
+SolidJS + Tailwind web console, device pairing, and a `shellbri` CLI that pairs a
+machine and keeps it connected over a WebSocket.
 
 The deployed instance is at `https://shellbri.j22.workers.dev` (MCP endpoint
 `https://shellbri.j22.workers.dev/mcp`). See `notes/DEPLOYMENT.md` for the full
@@ -37,7 +37,7 @@ Open `http://localhost:8787`. Use `localhost`, not `127.0.0.1`, and keep the
 `--var` override: `wrangler.jsonc` points `MCP_RESOURCE` at the production
 origin, and the Worker rejects requests whose origin does not match it.
 
-The web console lives in `packages/web` (SolidJS + Vite + Tailwind + DaisyUI).
+The web console lives in `packages/web` (SolidJS + Vite + Tailwind v4).
 `npm run dev` and `npm run build` build it automatically; the Worker serves the
 built `packages/web/dist` through its `ASSETS` binding. The console talks to the
 Worker's JSON API under `/api/*` (`/api/session`, `/api/devices`,
@@ -106,9 +106,9 @@ the footer even on narrow layouts.
 Pass `--read-only` to `connect` or `daemon` to serve only read/search tools.
 In that mode `exec`, `write`, `edit`, `start_process`, `send_input`, and
 `stop_process` are refused immediately with `Tool "<name>" is disabled: daemon
-is running in read-only mode.` and stay marked `BLOCKED`; `read`, `ls`, `find`,
-`grep`, `get_more_results`, `stop_search`, `read_process`, `list_sessions`, and
-`get_config` remain available. The `hello` capabilities advertise only the
+is running in read-only mode.` and stay marked `BLOCKED`; `read`, `attach_file`,
+`ls`, `find`, `grep`, `get_more_results`, `stop_search`, `read_process`,
+`list_sessions`, and `get_config` remain available. The `hello` capabilities advertise only the
 allowed tools, `get_config` reports `"readOnly": true`, and the TUI footer shows
 a `read-only` badge. The flag is per run and is not saved in `device.json`;
 pass it to each `connect` or `daemon` invocation (including after
@@ -155,6 +155,14 @@ can call the device tools:
   concurrent `write`/`edit` calls to the same canonical path are serialized
   in-process. `edit` takes an `edits[]` batch of exact, unique, non-overlapping
   replacements and returns a unified diff plus the first changed line.
+- `attach_file` — retrieve one workspace file as an MCP result when the model
+  actually needs the file itself (for example an image or PDF), instead of
+  making the user download and paste it. Use it sparingly: `read` is far more
+  efficient for text/code. Images and audio come back as native MCP content
+  blocks; PDFs and other binaries come back as embedded resources with a short
+  text descriptor; small text files come back as text. Files are confined to
+  workspace roots and local policy, with a 5 MiB total cap and a 64 KiB cap for
+  inline text.
 - `get_config` — non-secret daemon policy: workspace roots, `readOnly` mode,
   blocked paths, blocked command patterns, and a reminder that `exec` is not
   sandboxed.

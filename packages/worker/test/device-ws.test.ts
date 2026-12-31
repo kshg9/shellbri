@@ -314,6 +314,31 @@ describe("device WebSocket transport", () => {
     const readResult = await readCall;
     expect(readResult.content).toEqual([{ type: "text", text: "1: hello fs" }]);
 
+    const attachCall = mcpClient.callTool({
+      name: "attach_file",
+      arguments: { path: "screenshot.png" },
+    });
+    const attachFrame = (await socket.until("call")) as { id: string; tool: string; args: { path: string } };
+    expect(attachFrame.tool).toBe("attach_file");
+    expect(attachFrame.args).toEqual({ path: "screenshot.png" });
+    socket.send({
+      type: "result",
+      id: attachFrame.id,
+      ok: true,
+      result: {
+        content: [
+          { type: "text", text: "Attached screenshot.png (image/png, 1B) as an image." },
+          { type: "image", data: "AAAA", mimeType: "image/png" },
+        ],
+      },
+    });
+    const attachResult = await attachCall;
+    expect(attachResult.isError).not.toBe(true);
+    expect(attachResult.content).toEqual([
+      { type: "text", text: "Attached screenshot.png (image/png, 1B) as an image." },
+      { type: "image", data: "AAAA", mimeType: "image/png" },
+    ]);
+
     await socket.close(1000, "test done");
   });
 

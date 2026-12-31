@@ -9,6 +9,7 @@ import {
   stopSearch,
 } from "../src/search-sessions.js";
 import type { FsToolContext } from "../src/fs-tools.js";
+import type { DeviceToolResult } from "@shellbri/protocol";
 
 const tempDirs: string[] = [];
 let ctx: FsToolContext;
@@ -24,11 +25,13 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function text(result: { content: Array<{ text: string }> }): string {
-  return result.content.map((part) => part.text).join("\n");
+function text(result: DeviceToolResult): string {
+  return result.content
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("\n");
 }
 
-function sessionIdOf(result: { content: Array<{ text: string }> }): string {
+function sessionIdOf(result: DeviceToolResult): string {
   const match = /sessionId=([A-Za-z0-9-]+)/.exec(text(result));
   if (!match) throw new Error(`No sessionId in: ${text(result)}`);
   return match[1]!;

@@ -1,11 +1,11 @@
-import { createSignal, Match, onMount, Switch } from "solid-js";
-import { ApiError, api, providerLabel } from "../api";
-import Alert from "../components/Alert";
-import { Button, ButtonLink } from "../components/Button";
-import { Card } from "../components/Card";
+import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import { ApiError, api } from "../api";
+import AuthFrame from "../components/AuthFrame";
+import { Button } from "../components/Button";
+import Icon from "../components/Icon";
 import Spinner from "../components/Spinner";
 
-interface DeviceInfo {
+export interface DeviceInfo {
   code: string;
   deviceName: string;
   platform: string;
@@ -13,17 +13,236 @@ interface DeviceInfo {
   user: { login: string; provider: string };
 }
 
-type State =
+export type DeviceVerifyState =
   | { status: "loading" }
-  | { status: "error"; message: string }
+  | { status: "error"; message: string; info?: DeviceInfo }
   | { status: "ready"; info: DeviceInfo }
-  | { status: "done"; decision: "approve" | "deny"; deviceName: string };
+  | { status: "done"; decision: "approve" | "deny"; info: DeviceInfo };
+
+const CODE_CARD_CLASS =
+  "flex w-full flex-col gap-3 rounded-[6px] border border-border bg-surface px-4 py-4";
+const OPEN_CONSOLE_CLASS =
+  "btn-graphite mt-6 inline-flex h-10 w-full items-center justify-center rounded-[6px] px-4 text-ui font-medium text-ink-primary focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent";
+
+function CodeTile(props: { char: string }) {
+  return (
+    <span
+      class="flex h-9 w-8 items-center justify-center rounded-sm border border-border bg-surface-elevated"
+      aria-hidden="true"
+    >
+      {props.char === " " ? "\u00a0" : props.char}
+    </span>
+  );
+}
+
+function CodeRow(props: { chars: string[] }) {
+  return (
+    <div
+      class="flex items-center justify-between gap-1 font-mono text-[15px] leading-5 font-medium text-ink-primary tabular-nums"
+      aria-label={`Device pairing code ${props.chars.slice(0, 4).join("")}-${props.chars
+        .slice(4, 8)
+        .join("")}`}
+    >
+      <For each={props.chars.slice(0, 4)}>{(char) => <CodeTile char={char} />}</For>
+      <span class="px-0.5 text-ink-dim" aria-hidden="true">
+        –
+      </span>
+      <For each={props.chars.slice(4, 8)}>{(char) => <CodeTile char={char} />}</For>
+    </div>
+  );
+}
+
+function codeChars(code: string): string[] {
+  const raw = code
+    .replace(/[^A-Za-z0-9]/g, "")
+    .toUpperCase()
+    .padEnd(8, " ")
+    .slice(0, 8);
+  return Array.from(raw);
+}
+
+export function DeviceVerifyView(props: {
+  state: DeviceVerifyState;
+  busy?: boolean;
+  onApprove?: () => void;
+  onDeny?: () => void;
+  switchHref?: string;
+}) {
+  const readyInfo = () => {
+    const current = props.state;
+    return current.status === "ready" ? current.info : null;
+  };
+  const doneState = () => {
+    const current = props.state;
+    return current.status === "done" ? current : null;
+  };
+  const errorState = () => {
+    const current = props.state;
+    return current.status === "error" ? current : null;
+  };
+  const info = () => {
+    const current = props.state;
+    return "info" in current ? current.info : undefined;
+  };
+  const title = () => {
+    const done = doneState();
+    if (done) return done.decision === "approve" ? "Device paired" : "Device denied";
+    if (errorState()) return "Verification failed";
+    return "Approve device";
+  };
+  const meta = () => {
+    const current = info();
+    if (!current) return "Device pairing";
+    return (
+      <>
+        <span class="font-mono text-ink-body">{current.user.login}</span>
+        <span class="mx-1.5 text-ink-dim" aria-hidden="true">
+          ·
+        </span>
+        <span class="font-mono">{current.deviceName} ({current.platform})</span>
+      </>
+    );
+  };
+  const switchHref = () => {
+    if (props.switchHref) return props.switchHref;
+    const next = `${window.location.pathname}${window.location.search}`;
+    return `/login?next=${encodeURIComponent(next)}`;
+  };
+
+  const note = (
+    <>
+      Only approve if you just ran{" "}
+      <code class="font-mono text-ink-body">shellbri connect</code> on that machine.
+    </>
+  );
+
+  return (
+    <AuthFrame title={title()} meta={meta()} note={note}>
+      <Switch>
+        <Match when={props.state.status === "loading"}>
+          <div class={CODE_CARD_CLASS}>
+            <div class="flex h-9 items-center justify-center">
+              <Spinner class="h-5 w-5" />
+            </div>
+            <div class="flex items-center justify-between text-meta text-ink-secondary">
+              <span>Checking code...</span>
+              <span class="font-mono text-ink-body">Pending</span>
+            </div>
+          </div>
+        </Match>
+
+        <Match when={props.state.status === "ready"}>
+          <div class="sb-fade-in flex w-full flex-col">
+            <div class={CODE_CARD_CLASS}>
+              <CodeRow chars={codeChars(readyInfo()?.code ?? "")} />
+              <div class="flex items-center justify-between text-meta text-ink-secondary">
+                <span>Check it matches your terminal.</span>
+                <span class="font-mono text-ink-body">
+                  {props.busy ? "Approving..." : "Pending"}
+                </span>
+              </div>
+            </div>
+
+            <Button
+              variant="primary"
+              class="mt-6 h-10 w-full rounded-[6px] text-ui"
+              disabled={props.busy}
+              onClick={() => props.onApprove?.()}
+            >
+              <Icon name="check" class="h-4 w-4" />
+              {props.busy ? "Approving..." : "Approve device"}
+            </Button>
+
+            <div class="mt-4 flex w-full items-center justify-between text-ui text-ink-secondary">
+              <div class="flex items-center gap-2">
+                <button
+                  type="button"
+                  class="transition-colors hover:text-ink-primary disabled:pointer-events-none disabled:opacity-40"
+                  disabled={props.busy}
+                  onClick={() => props.onDeny?.()}
+                >
+                  Deny
+                </button>
+                <span class="text-ink-dim" aria-hidden="true">
+                  ·
+                </span>
+                <a href={switchHref()} class="transition-colors hover:text-ink-primary">
+                  Switch account
+                </a>
+              </div>
+              <a href="/console" class="transition-colors hover:text-ink-primary">
+                Console
+              </a>
+            </div>
+          </div>
+        </Match>
+
+        <Match when={doneState()}>
+          {(done) => (
+            <div class="sb-fade-in flex w-full flex-col">
+              <div class={CODE_CARD_CLASS}>
+                <CodeRow chars={codeChars(done().info.code)} />
+                <div class="flex items-center justify-between text-meta text-ink-secondary">
+                  <span>
+                    {done().decision === "approve"
+                      ? "Device paired. You can return to your terminal."
+                      : "No device was paired. You can close this tab."}
+                  </span>
+                  <span class="font-mono text-ink-body">
+                    {done().decision === "approve" ? "Approved" : "Denied"}
+                  </span>
+                </div>
+              </div>
+              <a
+                href="/console"
+                class={OPEN_CONSOLE_CLASS}
+              >
+                Open console
+              </a>
+            </div>
+          )}
+        </Match>
+
+        <Match when={errorState()}>
+          {(failure) => (
+            <div class="sb-fade-in flex w-full flex-col">
+              <Show
+                when={failure().info}
+                fallback={
+                  <div class="rounded-[6px] border border-border bg-surface px-4 py-3 text-ui text-ink-body">
+                    {failure().message}
+                  </div>
+                }
+              >
+                {(failedInfo) => (
+                  <div class={CODE_CARD_CLASS}>
+                    <CodeRow chars={codeChars(failedInfo().code)} />
+                    <div class="flex items-center justify-between gap-3 text-meta text-ink-secondary">
+                      <span>{failure().message}</span>
+                      <span class="font-mono text-ink-body">Failed</span>
+                    </div>
+                  </div>
+                )}
+              </Show>
+              <a
+                href="/console"
+                class={OPEN_CONSOLE_CLASS}
+              >
+                Open console
+              </a>
+            </div>
+          )}
+        </Match>
+      </Switch>
+    </AuthFrame>
+  );
+}
 
 export default function DeviceVerify() {
   const params = new URLSearchParams(window.location.search);
   const code = params.get("code") ?? "";
   const binding = params.get("binding") ?? "";
-  const [state, setState] = createSignal<State>({ status: "loading" });
+  const [state, setState] = createSignal<DeviceVerifyState>({ status: "loading" });
   const [busy, setBusy] = createSignal(false);
 
   onMount(async () => {
@@ -54,11 +273,12 @@ export default function DeviceVerify() {
         method: "POST",
         body: JSON.stringify({ code, binding, decision }),
       });
-      setState({ status: "done", decision, deviceName: current.info.deviceName });
+      setState({ status: "done", decision, info: current.info });
     } catch (err) {
       setState({
         status: "error",
         message: err instanceof Error ? err.message : "Could not complete verification.",
+        info: current.info,
       });
     } finally {
       setBusy(false);
@@ -66,130 +286,11 @@ export default function DeviceVerify() {
   };
 
   return (
-    <div class="mx-auto flex w-full max-w-lg flex-col">
-      <Switch>
-        <Match when={state().status === "loading"}>
-          <div class="flex justify-center py-20">
-            <Spinner class="h-8 w-8" />
-          </div>
-        </Match>
-
-        <Match when={state().status === "error"}>
-          <Card class="gap-4 p-8">
-            <header class="flex flex-col gap-1">
-              <span class="font-mono text-[13px] leading-5 font-medium uppercase tracking-[0.4px] text-outline">
-                Device pairing
-              </span>
-              <h1 class="font-display text-[32px] font-medium leading-10 tracking-[-0.4px] text-on-surface">
-                Invalid verification link
-              </h1>
-            </header>
-            <Alert tone="error">
-              {(state() as { status: "error"; message: string }).message}
-            </Alert>
-            <p class="text-[15px] leading-6 text-on-surface-variant">
-              Run <code class="font-mono text-on-surface">shellbri connect</code> again to get a
-              fresh code.
-            </p>
-            <div>
-              <ButtonLink href="/console" variant="ghost" size="sm">
-                Back to console
-              </ButtonLink>
-            </div>
-          </Card>
-        </Match>
-
-        <Match when={state().status === "ready"}>
-          {(() => {
-            const info = () => (state() as { status: "ready"; info: DeviceInfo }).info;
-            return (
-              <Card class="gap-6 p-8">
-                <header class="flex flex-col gap-1">
-                  <span class="font-mono text-[13px] leading-5 font-medium uppercase tracking-[0.4px] text-outline">
-                    Device pairing
-                  </span>
-                  <h1 class="font-display text-[32px] font-medium leading-10 tracking-[-0.4px] text-on-surface">
-                    Verify device
-                  </h1>
-                  <p class="text-[15px] leading-6 text-on-surface-variant">
-                    Signed in as{" "}
-                    <span class="font-medium text-on-surface">{info().user.login}</span> via{" "}
-                    {providerLabel(info().user.provider)}.
-                  </p>
-                </header>
-
-                <p class="text-[15px] leading-6 text-on-surface">
-                  Confirm this code matches the one shown in your terminal:
-                </p>
-                <div class="rounded-md border border-outline-variant bg-surface-lowest py-4 text-center font-mono text-4xl font-medium tracking-[0.2em] text-on-surface">
-                  {info().code}
-                </div>
-
-                <p class="text-[15px] leading-6 text-on-surface">
-                  <span class="font-medium">{info().deviceName}</span>{" "}
-                  <span class="font-mono text-[13px] leading-5 text-outline">({info().platform})</span>
-                </p>
-
-                <Alert tone="warning">
-                  Only approve if you just ran{" "}
-                  <code class="font-mono">shellbri connect</code> on that machine.
-                </Alert>
-
-                <div class="flex gap-2">
-                  <Button
-                    variant="primary"
-                    class="flex-1"
-                    disabled={busy()}
-                    onClick={() => void decide("approve")}
-                  >
-                    {busy() ? "Verifying..." : "Verify device"}
-                  </Button>
-                  <Button variant="ghost" disabled={busy()} onClick={() => void decide("deny")}>
-                    Deny
-                  </Button>
-                </div>
-              </Card>
-            );
-          })()}
-        </Match>
-
-        <Match when={state().status === "done"}>
-          {(() => {
-            const done = () =>
-              state() as {
-                status: "done";
-                decision: "approve" | "deny";
-                deviceName: string;
-              };
-            return (
-              <Card class="gap-4 p-8">
-                <header class="flex flex-col gap-1">
-                  <span class="font-mono text-[13px] leading-5 font-medium uppercase tracking-[0.4px] text-outline">
-                    Device pairing
-                  </span>
-                  <h1 class="font-display text-[32px] font-medium leading-10 tracking-[-0.4px] text-on-surface">
-                    {done().decision === "approve" ? "Device verified" : "Device denied"}
-                  </h1>
-                </header>
-                <Alert tone={done().decision === "approve" ? "success" : "info"}>
-                  <span class="font-medium">{done().deviceName}</span>{" "}
-                  {done().decision === "approve"
-                    ? "is now paired with your account."
-                    : "was not paired."}
-                </Alert>
-                <p class="text-[15px] leading-6 text-on-surface-variant">
-                  You can close this tab and return to your terminal.
-                </p>
-                <div>
-                  <ButtonLink href="/console" variant="primary" size="sm">
-                    Go to console
-                  </ButtonLink>
-                </div>
-              </Card>
-            );
-          })()}
-        </Match>
-      </Switch>
-    </div>
+    <DeviceVerifyView
+      state={state()}
+      busy={busy()}
+      onApprove={() => void decide("approve")}
+      onDeny={() => void decide("deny")}
+    />
   );
 }

@@ -14,7 +14,7 @@ import {
   revokeAllDevices,
   revokeDeviceForUser,
 } from "./devices";
-import { jsonResponse } from "./html";
+import { hasValidOrigin, jsonResponse, readJsonObject } from "./html";
 import { isAdminIdentity } from "./invites";
 import {
   buildAuthorizeUrl,
@@ -26,23 +26,8 @@ import {
 import { clearSessionCookie, deleteSession, getSessionUser } from "./session";
 import { userProps } from "./auth";
 
-function hasValidOrigin(request: Request): boolean {
-  const origin = request.headers.get("Origin");
-  return origin !== null && origin === new URL(request.url).origin;
-}
-
 function apiError(code: string, message: string, status = 400): Response {
   return jsonResponse({ error: code, message }, status);
-}
-
-async function readJson(request: Request): Promise<Record<string, unknown> | null> {
-  try {
-    const body: unknown = await request.json();
-    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-    return body as Record<string, unknown>;
-  } catch {
-    return null;
-  }
 }
 
 /** GET /api/session: current console user, configured providers, and MCP URL. */
@@ -142,7 +127,7 @@ export async function handleApiDeviceInfo(request: Request, env: Env): Promise<R
 /** POST /api/device: approve or deny a pending pairing. */
 export async function handleApiDeviceDecision(request: Request, env: Env): Promise<Response> {
   if (!hasValidOrigin(request)) return apiError("invalid_origin", "The request origin did not match.", 403);
-  const body = await readJson(request);
+  const body = await readJsonObject(request);
   if (!body) return apiError("invalid_request", "Expected a JSON body.");
   const code = typeof body.code === "string" ? body.code : "";
   const binding = typeof body.binding === "string" ? body.binding : "";
@@ -200,7 +185,7 @@ export async function handleApiAuthorizeInfo(request: Request, env: Env): Promis
 /** POST /api/authorize: approve, deny, or continue to a provider. */
 export async function handleApiAuthorizeDecision(request: Request, env: Env): Promise<Response> {
   if (!hasValidOrigin(request)) return apiError("invalid_origin", "The request origin did not match.", 403);
-  const body = await readJson(request);
+  const body = await readJsonObject(request);
   if (!body) return apiError("invalid_request", "Expected a JSON body.");
   const handle = typeof body.handle === "string" ? body.handle : "";
   const decision = body.decision;

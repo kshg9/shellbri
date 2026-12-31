@@ -23,7 +23,7 @@ user and repository name if they differ.
 | D1 database (`users`, `sessions`, `devices`, `pairing_codes`) | `packages/worker/migrations` | Cloudflare D1 |
 | KV namespace (`OAUTH_KV`) | `packages/worker/wrangler.jsonc` | Cloudflare KV |
 | `DeviceSession` Durable Object | `packages/worker/src/device-session.ts` | Cloudflare Durable Objects |
-| Web console (SolidJS + DaisyUI) | `packages/web` → `packages/web/dist` | Served by the Worker via the `ASSETS` binding |
+| Web console (SolidJS + Tailwind) | `packages/web` → `packages/web/dist` | Served by the Worker via the `ASSETS` binding |
 | CLI / daemon | `packages/cli` | npm package `@shellbri/cli` |
 | Shared schemas | `packages/protocol` | Private workspace package, bundled into `@shellbri/cli` at build time |
 

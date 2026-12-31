@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { CLI_CLIENT_ID } from "@shellbri/protocol";
 
 export interface StartResponse {
   user_code: string;
@@ -110,7 +111,7 @@ export function startDevice(
   input: { name: string; platform: string; protocolVersion: number; codeChallenge: string }
 ): Promise<StartResponse> {
   return postJson<StartResponse>(origin, "/device/start", {
-    client_id: "shellbri-cli",
+    client_id: CLI_CLIENT_ID,
     name: input.name,
     platform: input.platform,
     protocolVersion: input.protocolVersion,

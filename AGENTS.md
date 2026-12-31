@@ -22,12 +22,12 @@ and executed there. The cloud never runs shell commands itself.
 
 ## Current status
 
-- Worker tests: 25 across 5 files. CLI tests: 62 across 10 files.
-  `npm run check` and `npm run build` are green.
+- Worker tests: 35 across 7 files. CLI tests: 119 across 11 files.
+  `pnpm check` and `pnpm build` are green.
 - Implemented: OAuth 2.1 provider (DCR + CIMD), consent page, GitHub/Google
   sign-in, console sessions, device pairing with browser-binding nonce,
   `DeviceSession` Durable Object, CLI `connect`/`daemon`/`status`/`logout`,
-  inline audit TUI and JSONL audit log, SolidJS + DaisyUI console, and the tool
+  inline audit TUI and JSONL audit log, SolidJS + Tailwind console, and the tool
   set listed below.
 - GitHub sign-in is verified end to end. Google sign-in is implemented but not
   configured (no Google credentials in `.dev.vars`).
@@ -133,20 +133,28 @@ packages/
                             dispatch, cancellation.
     src/exec.ts             exec tool (delegates to process sessions).
     src/process-sessions.ts Process sessions, spool files, signals, cursors.
-    src/fs-tools.ts         read/write/edit/ls, workspace confinement, diffs.
+    src/fs-tools.ts         read/attach_file/write/edit/ls, workspace confinement, diffs.
     src/search-sessions.ts  find/grep via fd/rg, paging sessions.
     src/truncate.ts         Shared truncation contract and notices.
     src/policy.ts           Read-only flag, blocked paths/commands, get_config.
     src/workspace.ts        Workspace root and cwd resolution.
     test/*.test.ts          Node tests with temp dirs and local WS servers.
   web/
-    src/App.tsx             Path-based page switch (no router library).
+    src/App.tsx             Path-based page switch (no router library);
+                            frameless canvas shell for /login, /device,
+                            /authorize, /invite-required; dev-only /lab route.
     src/api.ts              fetch wrapper, ApiError, formatting helpers.
-    src/components/         AppShell, Logo, Icon, Button, Card, Alert,
-                            CodeField, StatusPill, PageHeader, Spinner.
-    src/pages/              Landing, Login, Console, DeviceVerify, Consent.
-    src/styles.css          Tailwind + DaisyUI custom "shellbri" dark theme.
-    public/favicon.svg      shellbri logo mark.
+    src/lib/                Shared helpers: craft tokens/reduced motion,
+                            clipboard feedback, status tone classes.
+    src/components/         AppShell, AuthFrame, Logo, Icon, Button, Card,
+                            Alert, CodeField, StatusPill, PageHeader, Spinner,
+                            StatusBanner, InviteRequired, RelayVisualizer.
+    src/pages/              Landing, Login, Console, DeviceVerify, Consent,
+                            InviteRequiredPage, AdminInvites, Lab (dev-only,
+                            excluded from prod).
+    src/styles.css          Tailwind v4 theme with monochrome Stitch tokens,
+                            Commissioner/Red Hat Mono fonts, graphite controls.
+    public/icon.svg/.png    shellbri logo mark (served for MCP icons too).
     vite.config.ts          Builds to packages/web/dist.
 cliff.toml                  git-cliff changelog config for GitHub Release notes.
 .github/workflows/          ci.yml (check/build/pack), publish.yml (tag -> OIDC + release).
@@ -340,9 +348,9 @@ listing names/ids. Offline devices return a "start the daemon" message.
   dir `os.tmpdir()/shellbri-sessions`; 10-minute TTL after exit; stop sends
   signal then SIGKILL after 2s grace. `start_process` checks its abort signal
   before spawning and returns `Cancelled: request cancelled.` if cancelled.
-- `read`, `write`, `edit`, `ls` — `fs-tools.ts`. Paths resolve against the
-  primary workspace root, realpath-checked to stay inside workspace roots;
-  blocked paths (config dir, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`,
+- `read`, `attach_file`, `write`, `edit`, `ls` — `fs-tools.ts`. Paths resolve
+  against the primary workspace root, realpath-checked to stay inside workspace
+  roots; blocked paths (config dir, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`,
   `~/.password-store`, `~/.config/gcloud`, `~/.config/shellbri`) and any
   `device.json` are refused. `read` is 1-based line offset with a `next`
   cursor; `write` creates parents, supports `append`, atomic replace preserving
@@ -351,6 +359,10 @@ listing names/ids. Offline devices return a "start the daemon" message.
   (including append) and `edit` take an in-process per-path mutex keyed by the
   canonical resolved path (covering stat/read previous content/mode through
   rename) so concurrent mutations serialize; reads and exec stay unlocked.
+  `attach_file` is the explicit, sparing file tunnel: images/audio become MCP
+  image/audio content blocks, PDFs/other binaries become embedded resource
+  blobs with a text descriptor (file URI), and small UTF-8 text (<=64 KiB) is
+  inline text; total cap is 5 MiB and all workspace/policy checks apply.
 - `find`, `grep`, `get_more_results`, `stop_search` — `search-sessions.ts`.
   Requires `fd` and `rg` on the device; missing binaries return actionable
   install instructions. Sessions: max 32, 10-minute TTL, default page 100,
@@ -366,16 +378,31 @@ listing names/ids. Offline devices return a "start the daemon" message.
   blocked command regexes plus `SHELLBRI_BLOCKED_COMMANDS` (one regex per
   line). `exec` runs with the daemon user's permissions. `--read-only` is a
   per-run daemon-level gate (not stored in `device.json`) refusing
-  exec/mutating/process-control tools while leaving read, ls, find, grep,
+  exec/mutating/process-control tools while leaving read, attach_file, ls, find, grep,
   paging/search control, read_process, list_sessions, and get_config available;
   `policy.readOnly` is reported by `get_config`. `status` also prints the audit
   log path.
 
 ### Web console
 
-- SolidJS + DaisyUI SPA in `packages/web`. `App.tsx` switches on
+- SolidJS + Tailwind SPA in `packages/web`. `App.tsx` switches on
   `window.location.pathname`: `/` Landing, `/login` Login, `/console` Console,
-  `/device` DeviceVerify, `/authorize` Consent. No client router.
+  `/device` DeviceVerify, `/authorize` Consent, `/admin/invites` AdminInvites,
+  and `/invite-required` InviteRequiredPage. No client router. `/login`,
+  `/device`, `/authorize`, and `/invite-required` render frameless on the
+  `#09090b` canvas (no navbar, no outer Card); auth pages share `AuthFrame`,
+  DeviceVerify and Consent expose `*View` components for Lab, and invite
+  gating uses the composable `InviteGate`/`InviteRequired` components.
+- The monochrome Stitch design system lives in `styles.css`: `@theme` tokens
+  for surfaces, ink, status, and typography with Commissioner and Red Hat Mono
+  via `@fontsource`; graphite `.btn-graphite` controls; `.sb-fade-in` motion
+  and reduced-motion handling. `src/lib/craft.ts` exposes the spring custom
+  properties; `Console.tsx` uses `@kitlangton/rolling-number` for online/paired
+  counts. Copy-to-clipboard feedback is shared via `src/lib/clipboard.ts`.
+- `/lab` is a dev-only route (`import.meta.env.DEV`) rendering DeviceVerify
+  ready/approved/denied/error, Consent pending/loopback, and Landing relay
+  states side by side with `@kitlangton/knobs` spring tuning (dev dependency).
+  It and the knobs panel are excluded from the production bundle.
 - `Console.tsx` polls `/api/devices` every 5s, shows the MCP URL, the
   `npx @shellbri/cli connect --url <origin>` command, device status, and
   revoke actions.
@@ -515,7 +542,7 @@ DO storage: `lastSeenAt` per device.
 
 1. Edit or add a page under `packages/web/src/pages/` and wire it in
    `packages/web/src/App.tsx`.
-2. Use DaisyUI components and the existing `api()` wrapper; keep the console
+2. Use the shared components (Button, Card, Alert, StatusBanner, etc.) and the existing `api()` wrapper; keep the console
    command text in sync with the published package name (`@shellbri/cli`).
 3. Build with `npm run build -w @shellbri/web` (or root `npm run build`); the
    Worker serves `packages/web/dist`.
@@ -664,5 +691,5 @@ Do not claim this as a fork of another project.
   may be used to look at their browser, but do not automate actions when they
   say "tell me, don't automate".
 - Prefer mainstream conventions: GitHub Actions `@vX` tags (not full SHAs),
-  Dependabot, minimal CLI dependencies, SolidJS + DaisyUI for the web UI,
+  Dependabot, minimal CLI dependencies, SolidJS + Tailwind for the web UI,
   plain terminal output for the CLI.

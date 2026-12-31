@@ -3,12 +3,14 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  attachFile,
   editFile,
   listDirectory,
   readFile,
   writeFile,
 } from "../src/fs-tools.js";
 import type { FsToolContext } from "../src/fs-tools.js";
+import type { DeviceToolResult } from "@shellbri/protocol";
 
 const tempDirs: string[] = [];
 let ctx: FsToolContext;
@@ -24,8 +26,10 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function text(result: { content: Array<{ text: string }> }): string {
-  return result.content.map((part) => part.text).join("\n");
+function text(result: DeviceToolResult): string {
+  return result.content
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("\n");
 }
 
 describe("fs tools", () => {
@@ -162,6 +166,66 @@ describe("fs tools", () => {
     const result = await readFile({ path: "empty.txt" }, ctx);
     expect(result.isError).not.toBe(true);
     expect(text(result)).toContain("empty");
+  });
+
+  it("attaches images, PDFs, and bounded text with policy checks", async () => {
+    const png = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+Xq2zAAAAAElFTkSuQmCC",
+      "base64"
+    );
+    fs.writeFileSync(path.join(root, "pixel.png"), png);
+    const image = await attachFile({ path: "pixel.png" }, ctx);
+    expect(image.isError).not.toBe(true);
+    expect(image.content[0]).toMatchObject({ type: "text" });
+    expect(image.content[1]).toMatchObject({
+      type: "image",
+      mimeType: "image/png",
+      data: png.toString("base64"),
+    });
+
+    fs.writeFileSync(path.join(root, "report.pdf"), Buffer.from("%PDF-1.4\n%test\n"));
+    const pdf = await attachFile({ path: "report.pdf" }, ctx);
+    expect(pdf.isError).not.toBe(true);
+    expect(pdf.content[1]).toMatchObject({
+      type: "resource",
+      resource: expect.objectContaining({
+        mimeType: "application/pdf",
+        blob: Buffer.from("%PDF-1.4\n%test\n").toString("base64"),
+      }),
+    });
+
+    fs.writeFileSync(path.join(root, "icon.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+    const svg = await attachFile({ path: "icon.svg" }, ctx);
+    expect(svg.isError).not.toBe(true);
+    expect(svg.content[1]).toMatchObject({
+      type: "resource",
+      resource: expect.objectContaining({ mimeType: "image/svg+xml" }),
+    });
+
+    fs.writeFileSync(path.join(root, "small.txt"), "hello attach");
+    const smallText = await attachFile({ path: "small.txt" }, ctx);
+    expect(smallText.content).toEqual([{ type: "text", text: "hello attach" }]);
+
+    fs.writeFileSync(path.join(root, "big.txt"), "x".repeat(64 * 1024 + 1));
+    const bigText = await attachFile({ path: "big.txt" }, ctx);
+    expect(bigText.isError).toBe(true);
+    expect(text(bigText)).toContain("too large to attach");
+
+    fs.writeFileSync(path.join(root, "device.json"), "{\"credential\":\"x\"}");
+    const credential = await attachFile({ path: "device.json" }, ctx);
+    expect(credential.isError).toBe(true);
+    expect(text(credential)).toContain("credential");
+
+    const outside = await attachFile({ path: "/etc/passwd" }, ctx);
+    expect(outside.isError).toBe(true);
+    expect(text(outside)).toContain("outside the workspace");
+  });
+
+  it("rejects attaching a file larger than the binary cap", async () => {
+    fs.writeFileSync(path.join(root, "huge.bin"), Buffer.alloc(5 * 1024 * 1024 + 1));
+    const result = await attachFile({ path: "huge.bin" }, ctx);
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain("too large to attach");
   });
 
   it("serializes concurrent edits to the same path", async () => {

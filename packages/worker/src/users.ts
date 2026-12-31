@@ -1,4 +1,9 @@
-import { claimInviteForNewUser } from "./invites";
+import {
+  claimInviteForNewUser,
+  isAdminIdentity,
+  isInviteOnly,
+  maxUsersLimit,
+} from "./invites";
 import type { Provider, ProviderProfile } from "./providers";
 
 /** What an MCP token carries in its encrypted props and what the console session shows. */
@@ -61,6 +66,23 @@ export type SignInResult =
  * brand-new accounts must present a valid, unused, unexpired invite token,
  * which is atomically consumed before the user row is created.
  */
+/** Shared sign-in policy options derived from the request environment and profile. */
+export function signInOptions(env: Env, profile: ProviderProfile, inviteToken?: string) {
+  return {
+    inviteOnly: isInviteOnly(env),
+    inviteToken,
+    maxUsers: maxUsersLimit(env),
+    isAdmin: isAdminIdentity(
+      {
+        login: profile.login,
+        provider: profile.provider,
+        githubId: profile.provider === "github" ? profile.providerId : null,
+      },
+      env
+    ),
+  };
+}
+
 export async function signInOrRegisterUser(
   db: D1Database,
   profile: ProviderProfile,

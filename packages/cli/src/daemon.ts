@@ -1,4 +1,5 @@
 import {
+  ATTACH_FILE_TOOL_NAME,
   CLOSE_HEARTBEAT_TIMEOUT,
   CLOSE_PROTOCOL_ERROR,
   CLOSE_REPLACED,
@@ -36,6 +37,8 @@ import {
 import type { DeviceConfig } from "./config.js";
 import { runExec } from "./exec.js";
 import {
+  attachFile,
+  attachFileSchema,
   editFile,
   editFileSchema,
   listDirectory,
@@ -80,6 +83,7 @@ const LIVE_OUTPUT_THROTTLE_MS = 100;
 export const LOCAL_TOOLS = [
   EXEC_TOOL_NAME,
   "read",
+  "attach_file",
   "write",
   "edit",
   "ls",
@@ -94,7 +98,6 @@ export const LOCAL_TOOLS = [
   "list_sessions",
   "get_config",
 ] as const;
-export type LocalToolName = (typeof LOCAL_TOOLS)[number];
 
 const READ_ONLY_BLOCKED_SET = new Set<string>(READ_ONLY_BLOCKED_TOOLS);
 
@@ -135,7 +138,15 @@ export interface DaemonOptions {
 }
 
 function resultText(result: DeviceToolResult): string {
-  return result.content.map((part) => part.text).join("\n");
+  return result.content
+    .map((part) => {
+      if (part.type === "text") return part.text;
+      if (part.type === "image") return `[image ${part.mimeType}]`;
+      if (part.type === "audio") return `[audio ${part.mimeType}]`;
+      const resource = part.resource;
+      return `[resource ${resource.mimeType ?? "application/octet-stream"}: ${resource.uri}]`;
+    })
+    .join("\n");
 }
 
 function previewText(text: string): string {
@@ -594,6 +605,15 @@ export class DeviceDaemon {
             break;
           }
           result = await readFile(parsed.data, toolCtx);
+          break;
+        }
+        case ATTACH_FILE_TOOL_NAME: {
+          const parsed = attachFileSchema.safeParse(call.args);
+          if (!parsed.success) {
+            result = invalidArgs(call.tool, parsed.error);
+            break;
+          }
+          result = await attachFile(parsed.data, toolCtx);
           break;
         }
         case "write": {

@@ -63,8 +63,12 @@ function messageQueue(socket: WebSocket) {
 }
 
 function resultText(message: Record<string, unknown>): string {
-  const result = message.result as { content: Array<{ text: string }> };
-  return result.content.map((part) => part.text).join("\n");
+  const result = message.result as {
+    content: Array<{ type: string; text?: string }>;
+  };
+  return result.content
+    .map((part) => (part.type === "text" ? part.text ?? "" : ""))
+    .join("\n");
 }
 
 async function startServer(
@@ -631,6 +635,7 @@ describe("DeviceDaemon events and pause gate", () => {
     expect(new Set(hellos[0]!.capabilities as string[])).toEqual(
       new Set([
         "read",
+        "attach_file",
         "ls",
         "find",
         "grep",
@@ -685,6 +690,7 @@ describe("DeviceDaemon events and pause gate", () => {
       expected: string;
     }> = [
       { tool: "read", args: { path: "note.txt" }, expected: "needle" },
+      { tool: "attach_file", args: { path: "note.txt" }, expected: "needle" },
       { tool: "ls", args: { path: "." }, expected: "note.txt" },
       { tool: "find", args: { pattern: "*.txt" }, expected: "note.txt" },
       { tool: "grep", args: { pattern: "needle" }, expected: "note.txt" },

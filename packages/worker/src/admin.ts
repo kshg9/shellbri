@@ -3,7 +3,7 @@
 
 import { notifyDeviceRevoked } from "./device-runtime";
 import { listActiveDeviceIds } from "./devices";
-import { jsonResponse } from "./html";
+import { hasValidOrigin, jsonResponse } from "./html";
 import {
   createInvite,
   isAdminIdentity,
@@ -17,11 +17,6 @@ import { getSessionUser } from "./session";
 import { deleteUser, listUsers, type User } from "./users";
 
 const VALID_EXPIRY = new Set<InviteExpiryPreset>(["24h", "7d"]);
-
-function hasValidOrigin(request: Request): boolean {
-  const origin = request.headers.get("Origin");
-  return origin !== null && origin === new URL(request.url).origin;
-}
 
 async function requireAdminApi(
   request: Request,

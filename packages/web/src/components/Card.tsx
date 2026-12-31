@@ -5,7 +5,7 @@ export function Card(props: JSX.HTMLAttributes<HTMLElement>) {
   return (
     <article
       {...rest}
-      class={`flex flex-col gap-4 rounded-md border border-outline-variant bg-surface-low p-6 ${local.class ?? ""}`}
+      class={`flex flex-col gap-4 rounded-md border border-border bg-surface-elevated p-6 ${local.class ?? ""}`}
     >
       {local.children}
     </article>
@@ -24,10 +24,7 @@ export function CardHeader(props: JSX.HTMLAttributes<HTMLElement>) {
 export function CardTitle(props: JSX.HTMLAttributes<HTMLHeadingElement>) {
   const [local, rest] = splitProps(props, ["class", "children"]);
   return (
-    <h2
-      {...rest}
-      class={`font-display text-[22px] font-medium leading-7 tracking-[-0.2px] text-on-surface ${local.class ?? ""}`}
-    >
+    <h2 {...rest} class={`font-title text-title-md text-ink-primary ${local.class ?? ""}`}>
       {local.children}
     </h2>
   );
@@ -38,7 +35,7 @@ export function CardDescription(props: JSX.HTMLAttributes<HTMLParagraphElement>)
   return (
     <p
       {...rest}
-      class={`text-pretty text-[15px] leading-6 text-on-surface-variant ${local.class ?? ""}`}
+      class={`font-body text-body-sm text-ink-secondary ${local.class ?? ""}`}
     >
       {local.children}
     </p>

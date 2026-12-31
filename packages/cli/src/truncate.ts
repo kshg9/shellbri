@@ -4,7 +4,6 @@ import { textToolResult, type DeviceToolResult } from "@shellbri/protocol";
 // is hit first, and never a partial line. Mirrors the Pi tool contract.
 export const DEFAULT_MAX_LINES = 2_000;
 export const DEFAULT_MAX_BYTES = 50 * 1024;
-export const DEFAULT_PAGE_LINES = 100;
 
 export type TruncatedBy = "lines" | "bytes" | null;
 
@@ -185,12 +184,6 @@ export function truncateTail(
     maxLines,
     maxBytes,
   };
-}
-
-/** Truncates a single line to a short display budget, for grep-style output. */
-export function truncateLine(line: string, maxChars = 500): { text: string; wasTruncated: boolean } {
-  if (line.length <= maxChars) return { text: line, wasTruncated: false };
-  return { text: `${line.slice(0, maxChars)}... [truncated]`, wasTruncated: true };
 }
 
 /** Adds a standard continuation notice to an already-truncated page. */

@@ -20,7 +20,9 @@ function controller(): { signal: AbortSignal; abort: () => void } {
 const defaults = { timeoutMs: 5000, signal: controller().signal, getCancelReason: () => undefined };
 
 function joinText(result: DeviceToolResult): string {
-  return result.content.map((part: { type: "text"; text: string }) => part.text).join("\n");
+  return result.content
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("\n");
 }
 
 describe("exec tool", () => {

@@ -2,9 +2,11 @@ import { env } from "cloudflare:workers";
 import { OAuthProvider } from "@cloudflare/workers-oauth-provider";
 import { McpServer, createMcpHandler, type AuthInfo } from "@modelcontextprotocol/server";
 import {
+  ATTACH_FILE_TOOL_NAME,
   DEFAULT_EXEC_TIMEOUT_MS,
   EXEC_TOOL_NAME,
   LIST_DEVICES_TOOL_NAME,
+  attachFileInputSchema,
   editInputSchema,
   execInputSchema,
   findPathsInputSchema,
@@ -182,7 +184,14 @@ export function createServer({
       instructions:
         "Use these tools to run commands and work with files on paired shellbri devices. " +
         "Pair a machine with the shellbri CLI first; when more than one device is online, " +
-        "pass its name or id as the device argument.",
+        "pass its name or id as the device argument. Prefer read for text and code files; " +
+        "use attach_file sparingly only when the user needs the file itself, such as an image.",
+      // Static metadata is identical for all signed-in users; let web-chat clients
+      // cache it and keep prompt caches warm.
+      cacheHints: {
+        "server/discover": { ttlMs: 60_000, cacheScope: "public" },
+        "tools/list": { ttlMs: 60_000, cacheScope: "public" },
+      },
     }
   );
   const user = authInfo?.extra?.user as User | undefined;
@@ -320,6 +329,30 @@ export function createServer({
         path: input.path,
         ...(input.offset !== undefined ? { offset: input.offset } : {}),
         ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
+  );
+
+  server.registerTool(
+    ATTACH_FILE_TOOL_NAME,
+    {
+      title: "Attach file",
+      description:
+        "Retrieve one file from a paired device as MCP content when the user specifically asks for " +
+        "the file itself (for example an image, PDF, audio clip, or binary). Use this sparingly; " +
+        "prefer `read` for text and code files. Small text is returned as text, images and audio as " +
+        "native content blocks, and PDFs/other binaries as embedded resources. The file must be " +
+        "inside a workspace root, is subject to local policy, and is capped at 5 MiB (text at 64 KiB).",
+      inputSchema: attachFileInputSchema,
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+    },
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, ATTACH_FILE_TOOL_NAME, {
+        path: input.path,
       }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 

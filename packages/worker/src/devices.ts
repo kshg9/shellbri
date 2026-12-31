@@ -1,5 +1,6 @@
+import { CLI_CLIENT_ID } from "@shellbri/protocol";
 import { randomToken, sha256Base64Url, sha256Hex } from "./crypto";
-import { jsonResponse } from "./html";
+import { jsonResponse, readJsonObject } from "./html";
 import { notifyDeviceRevoked } from "./device-runtime";
 
 // No 0/O/1/I, so codes are easy to read out loud.
@@ -69,16 +70,6 @@ function apiError(error: string, description: string, status = 400): Response {
   return jsonResponse({ error, error_description: description }, status);
 }
 
-async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
-  try {
-    const body: unknown = await request.json();
-    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
-    return body as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-}
-
 function isUniqueConstraint(error: unknown): boolean {
   return error instanceof Error && /UNIQUE constraint failed/i.test(error.message);
 }
@@ -87,8 +78,8 @@ function isUniqueConstraint(error: unknown): boolean {
 export async function startDevice(request: Request, env: Env): Promise<Response> {
   const body = await readJsonObject(request);
   if (!body) return apiError("invalid_request", "Expected a JSON body.");
-  if (body.client_id !== "shellbri-cli") {
-    return apiError("invalid_client", "client_id must be shellbri-cli.");
+  if (body.client_id !== CLI_CLIENT_ID) {
+    return apiError("invalid_client", `client_id must be ${CLI_CLIENT_ID}.`);
   }
 
   const name = typeof body.name === "string" ? body.name.trim() : "";

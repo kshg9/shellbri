@@ -8,10 +8,19 @@ import {
 } from "../api";
 import Alert from "../components/Alert";
 import { Button } from "../components/Button";
-import { Card, CardHeader, CardTitle } from "../components/Card";
+import { Card, CardTitle } from "../components/Card";
 import Icon from "../components/Icon";
 import PageHeader from "../components/PageHeader";
 import Spinner from "../components/Spinner";
+import { useCopyFeedback } from "../lib/clipboard";
+
+const FIELD_BASE_CLASS =
+  "h-10 w-full rounded-[6px] border border-border bg-surface-recessed px-4 text-ink-primary transition-colors duration-[120ms] ease-out focus:border-ink-secondary focus:outline-none";
+const INPUT_CLASS = `${FIELD_BASE_CLASS} font-body text-body-md placeholder:text-ink-secondary`;
+const SELECT_CLASS = `${FIELD_BASE_CLASS} font-mono text-mono-md`;
+const FIELD_LABEL_CLASS = "font-label text-label-sm text-ink-body";
+const TABLE_HEADING_CLASS =
+  "px-6 py-2 font-mono text-mono-xs uppercase text-ink-secondary";
 
 function formatShortDate(iso: string | null): string {
   if (!iso) return "never";
@@ -32,7 +41,7 @@ export default function AdminInvites() {
   const [expiresIn, setExpiresIn] = createSignal("7d");
   const [creating, setCreating] = createSignal(false);
   const [busyId, setBusyId] = createSignal<string | null>(null);
-  const [copiedId, setCopiedId] = createSignal<string | null>(null);
+  const { copied: copiedId, copy } = useCopyFeedback<string>();
 
   const load = async () => {
     try {
@@ -112,23 +121,15 @@ export default function AdminInvites() {
 
   const copyUrl = async (invite: AdminInvite, origin: string) => {
     if (!invite.token) return;
-    const url = `${origin}/invite/${invite.token}`;
-    try {
-      await navigator.clipboard.writeText(url);
-      setCopiedId(invite.id);
-      setTimeout(() => {
-        if (copiedId() === invite.id) setCopiedId(null);
-      }, 1600);
-    } catch {
-      setError("Could not copy link to clipboard.");
-    }
+    const ok = await copy(`${origin}/invite/${invite.token}`, invite.id);
+    if (!ok) setError("Could not copy link to clipboard.");
   };
 
   const activeCount = () => data()?.invites.filter((i) => i.status === "active").length ?? 0;
   const redeemedCount = () => data()?.invites.filter((i) => i.status === "redeemed").length ?? 0;
 
   return (
-    <div class="flex flex-col gap-8">
+    <div class="flex flex-col gap-6">
       <PageHeader
         eyebrow="Admin · Access Control"
         title="Invite links"
@@ -156,36 +157,30 @@ export default function AdminInvites() {
               {(message) => <Alert tone="error">{message()}</Alert>}
             </Show>
 
-            <form onSubmit={(e) => void handleCreate(e)}>
-              <Card>
-                <CardHeader>
-                  <CardTitle>Create invite link</CardTitle>
-                  <span class="font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline">
-                    GitHub OAuth gate
-                  </span>
-                </CardHeader>
-
-                <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <label class="flex flex-col gap-1.5">
-                    <span class="font-body text-sm font-medium text-on-surface-variant">Label</span>
+            <Card>
+              <header class="flex items-baseline justify-between gap-4">
+                <CardTitle>Create invite link</CardTitle>
+                <span class="font-mono text-mono-sm text-ink-secondary">GitHub OAuth gate</span>
+              </header>
+              <form class="flex flex-col gap-4" onSubmit={(e) => void handleCreate(e)}>
+                <div class="grid grid-cols-1 gap-4 md:grid-cols-3">
+                  <label class="flex flex-col gap-2">
+                    <span class={FIELD_LABEL_CLASS}>Label</span>
                     <input
                       type="text"
                       maxLength={120}
                       placeholder="e.g. Alex · Laptop"
                       value={label()}
                       onInput={(e) => setLabel(e.currentTarget.value)}
-                      class="w-full rounded border border-outline-variant bg-surface-lowest px-3 py-2 font-body text-sm text-on-surface placeholder:text-outline focus:border-on-surface focus:outline-none"
+                      class={INPUT_CLASS}
                     />
                   </label>
-
-                  <label class="flex flex-col gap-1.5">
-                    <span class="font-body text-sm font-medium text-on-surface-variant">
-                      Max uses
-                    </span>
+                  <label class="flex flex-col gap-2">
+                    <span class={FIELD_LABEL_CLASS}>Max uses</span>
                     <select
                       value={maxUses()}
                       onChange={(e) => setMaxUses(e.currentTarget.value)}
-                      class="w-full rounded border border-outline-variant bg-surface-lowest px-3 py-2 font-mono text-sm text-on-surface focus:border-on-surface focus:outline-none"
+                      class={SELECT_CLASS}
                     >
                       <option value="1">1 use (single-use)</option>
                       <option value="5">5 uses</option>
@@ -193,77 +188,77 @@ export default function AdminInvites() {
                       <option value="unlimited">Unlimited</option>
                     </select>
                   </label>
-
-                  <label class="flex flex-col gap-1.5">
-                    <span class="font-body text-sm font-medium text-on-surface-variant">
-                      Expires in
-                    </span>
+                  <label class="flex flex-col gap-2">
+                    <span class={FIELD_LABEL_CLASS}>Expires in</span>
                     <select
                       value={expiresIn()}
                       onChange={(e) => setExpiresIn(e.currentTarget.value)}
-                      class="w-full rounded border border-outline-variant bg-surface-lowest px-3 py-2 font-mono text-sm text-on-surface focus:border-on-surface focus:outline-none"
+                      class={SELECT_CLASS}
                     >
                       <option value="7d">7 days</option>
                       <option value="24h">24 hours</option>
                     </select>
                   </label>
                 </div>
-
-                <footer class="flex flex-wrap items-center justify-between gap-3 pt-1">
-                  <span class="text-sm leading-6 text-outline">
+                <footer class="flex flex-col justify-between gap-4 pt-1 sm:flex-row sm:items-center">
+                  <p class="font-body text-body-sm text-ink-secondary">
                     Recipients sign in, then pair their own devices via the CLI.
-                  </span>
-                  <Button type="submit" variant="primary" size="md" disabled={creating()}>
+                  </p>
+                  <Button
+                    type="submit"
+                    variant="primary"
+                    size="md"
+                    disabled={creating()}
+                    class="shrink-0"
+                  >
                     {creating() ? "Generating..." : "Generate invite link"}
                   </Button>
                 </footer>
-              </Card>
-            </form>
+              </form>
+            </Card>
 
-            <Card>
-              <CardHeader>
+            <article class="overflow-hidden rounded-md border border-border bg-surface-elevated">
+              <header class="flex items-baseline justify-between gap-4 border-b border-border px-6 py-4">
                 <CardTitle>Issued links</CardTitle>
-                <span class="font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline tabular-nums">
+                <span class="font-mono text-mono-sm text-ink-secondary tabular-nums">
                   {activeCount()} active · {redeemedCount()} redeemed
                 </span>
-              </CardHeader>
+              </header>
 
               <Show
                 when={current().invites.length > 0}
                 fallback={
-                  <p class="py-4 text-center text-sm leading-6 text-outline">
-                    No invite links yet. Generate one above to invite a friend.
-                  </p>
+                  <div class="px-6 py-8 text-center">
+                    <p class="font-body text-body-sm text-ink-secondary">
+                      No invite links yet. Generate one above to invite a friend.
+                    </p>
+                  </div>
                 }
               >
-                <div class="divide-y divide-outline-variant rounded border border-outline-variant bg-surface-lowest">
+                <div class="divide-y divide-border">
                   <For each={current().invites}>
                     {(invite) => {
                       const isActive = () => invite.status === "active";
                       const capLabel = () =>
                         invite.maxUses === null ? "unlimited" : String(invite.maxUses);
                       return (
-                        <div class="flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center">
+                        <div class="flex flex-col justify-between gap-4 px-6 py-4 sm:flex-row sm:items-center">
                           <div class="flex min-w-0 flex-col gap-1">
                             <div class="flex flex-wrap items-center gap-2">
                               <span
-                                class={`font-body text-[16px] font-medium leading-6 ${
-                                  isActive() ? "text-on-surface" : "text-on-surface-variant"
+                                class={`font-label text-label-md ${
+                                  isActive() ? "text-ink-primary" : "text-ink-secondary"
                                 }`}
                               >
                                 {invite.label}
                               </span>
                               <span
                                 role="status"
-                                class={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-xs ${
-                                  isActive()
-                                    ? "border-outline-variant bg-surface-container text-on-surface"
-                                    : "border-outline-variant bg-surface-low text-outline"
-                                }`}
+                                class="inline-flex items-center gap-1.5 rounded-sm border border-border bg-surface-card px-2 py-0.5 font-mono text-mono-xs text-ink-secondary"
                               >
                                 <span
                                   class={`h-1.5 w-1.5 rounded-full ${
-                                    isActive() ? "bg-success" : "bg-outline"
+                                    isActive() ? "bg-status-online" : "bg-ink-dim"
                                   }`}
                                   aria-hidden="true"
                                 />
@@ -273,13 +268,13 @@ export default function AdminInvites() {
 
                             <Show when={invite.token}>
                               {(tok) => (
-                                <p class="break-all font-mono text-sm text-on-surface-variant">
+                                <p class="break-all font-mono text-mono-sm text-ink-secondary">
                                   {`${current().origin}/invite/${tok()}`}
                                 </p>
                               )}
                             </Show>
 
-                            <p class="font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline tabular-nums">
+                            <p class="font-mono text-mono-sm text-ink-secondary tabular-nums">
                               {invite.uses} / {capLabel()} used ·{" "}
                               {isActive()
                                 ? `expires ${formatShortDate(invite.expiresAt)}`
@@ -291,19 +286,20 @@ export default function AdminInvites() {
                             <Show when={isActive() && invite.token}>
                               <Button
                                 variant="secondary"
-                                size="md"
+                                size="sm"
+                                class="w-[6.5rem]"
                                 onClick={() => void copyUrl(invite, current().origin)}
                               >
                                 <Icon
                                   name={copiedId() === invite.id ? "check" : "copy"}
-                                  class="h-4 w-4"
+                                  class="h-3.5 w-3.5"
                                 />
                                 {copiedId() === invite.id ? "Copied" : "Copy"}
                               </Button>
                             </Show>
                             <Button
                               variant={isActive() ? "destructive" : "secondary"}
-                              size="md"
+                              size="sm"
                               disabled={busyId() === invite.id}
                               onClick={() => void handleRevokeInvite(invite.id)}
                             >
@@ -316,57 +312,77 @@ export default function AdminInvites() {
                   </For>
                 </div>
               </Show>
-            </Card>
+            </article>
 
-            <Card>
-              <CardHeader>
+            <article class="overflow-hidden rounded-md border border-border bg-surface-elevated">
+              <header class="flex items-baseline justify-between gap-4 border-b border-border px-6 py-4">
                 <CardTitle>Registered users</CardTitle>
-                <span class="font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline tabular-nums">
+                <span class="font-mono text-mono-sm text-ink-secondary tabular-nums">
                   {current().users.length}
                   {current().maxUsers ? ` / ${current().maxUsers}` : ""} users
                 </span>
-              </CardHeader>
+              </header>
 
-              <div class="divide-y divide-outline-variant rounded border border-outline-variant bg-surface-lowest">
-                <For each={current().users}>
-                  {(u) => {
-                    const isSelf = () => u.id === current().user.id;
-                    return (
-                      <div class="flex flex-col justify-between gap-3 p-4 sm:flex-row sm:items-center">
-                        <div class="flex min-w-0 flex-col gap-0.5">
-                          <div class="flex items-center gap-2">
-                            <span class="font-body text-[16px] font-medium text-on-surface">
-                              {u.login}
-                            </span>
-                            <span class="font-mono text-xs text-outline">
-                              {providerLabel(u.provider)}
-                            </span>
-                            <Show when={isSelf()}>
-                              <span class="rounded-full border border-outline-variant bg-surface-container px-2 py-0.5 font-mono text-xs text-on-surface-variant">
-                                Owner
-                              </span>
-                            </Show>
-                          </div>
-                          <p class="font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline tabular-nums">
-                            {u.email ? `${u.email} · ` : ""}joined {formatShortDate(u.createdAt)}
-                          </p>
-                        </div>
-                        <Show when={!isSelf()}>
-                          <Button
-                            variant="destructive"
-                            size="md"
-                            disabled={busyId() === `user:${u.id}`}
-                            onClick={() => void handleRevokeUser(u.id, u.login)}
-                          >
-                            Remove access
-                          </Button>
-                        </Show>
-                      </div>
-                    );
-                  }}
-                </For>
+              <div class="overflow-x-auto">
+                <table class="w-full min-w-[640px] border-collapse text-left">
+                  <thead>
+                    <tr class="border-b border-border">
+                      <th class={TABLE_HEADING_CLASS}>GitHub login</th>
+                      <th class={TABLE_HEADING_CLASS}>Email</th>
+                      <th class={TABLE_HEADING_CLASS}>Joined</th>
+                      <th class={`${TABLE_HEADING_CLASS} text-right`}>Role</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-border">
+                    <For each={current().users}>
+                      {(u) => {
+                        const isSelf = () =>
+                          u.login === current().user.login && u.provider === current().user.provider;
+                        return (
+                          <tr class="transition-colors duration-[120ms] ease-out hover:bg-surface-card">
+                            <td class="px-6 py-4">
+                              <div class="flex items-center gap-2">
+                                <span class="font-label text-label-md text-ink-primary">
+                                  {u.login}
+                                </span>
+                                <span class="font-mono text-mono-sm text-ink-secondary">
+                                  {providerLabel(u.provider)}
+                                </span>
+                              </div>
+                            </td>
+                            <td class="px-6 py-4 font-mono text-mono-sm text-ink-secondary">
+                              {u.email ?? "—"}
+                            </td>
+                            <td class="px-6 py-4 font-mono text-mono-sm tabular-nums text-ink-secondary">
+                              {formatShortDate(u.createdAt)}
+                            </td>
+                            <td class="px-6 py-4 text-right">
+                              <Show
+                                when={isSelf()}
+                                fallback={
+                                  <Button
+                                    variant="destructive"
+                                    size="sm"
+                                    disabled={busyId() === `user:${u.id}`}
+                                    onClick={() => void handleRevokeUser(u.id, u.login)}
+                                  >
+                                    {busyId() === `user:${u.id}` ? "Removing..." : "Remove access"}
+                                  </Button>
+                                }
+                              >
+                                <span class="inline-flex items-center rounded-sm border border-border bg-surface-card px-2 py-0.5 font-mono text-mono-xs uppercase text-ink-secondary">
+                                  Owner
+                                </span>
+                              </Show>
+                            </td>
+                          </tr>
+                        );
+                      }}
+                    </For>
+                  </tbody>
+                </table>
               </div>
-            </Card>
+            </article>
           </>
         )}
       </Show>

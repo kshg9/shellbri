@@ -16,7 +16,7 @@ export function escapeHtml(value: string): string {
 }
 
 const STYLES = `
-  :root { color-scheme: light dark; }
+  :root { color-scheme: dark; }
   body {
     margin: 0;
     min-height: 100vh;
@@ -24,33 +24,28 @@ const STYLES = `
     align-items: flex-start;
     justify-content: center;
     padding: 40px 24px;
-    font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    line-height: 1.5;
-    background: #f5f6f8;
-    color: #1b1f24;
-  }
-  @media (prefers-color-scheme: dark) {
-    body { background: #14171a; color: #e6e8eb; }
-    .card { background: #1e2328 !important; border-color: #2f363d !important; }
-    .muted { color: #9aa4ae !important; }
-    .error { background: #3a1d1d !important; border-color: #6b2c2c !important; }
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    line-height: 1.55;
+    background: #09090b;
+    color: #e5e1e4;
   }
   .card {
     width: 100%;
     max-width: 520px;
-    background: #fff;
-    border: 1px solid #dfe3e8;
-    border-radius: 12px;
+    background: #131315;
+    border: 1px solid #2e2d32;
+    border-radius: 6px;
     padding: 32px;
   }
-  h1 { font-size: 1.35rem; margin: 0 0 16px; }
+  h1 { font-size: 1.35rem; margin: 0 0 16px; font-weight: 500; }
   p { margin: 0 0 12px; }
-  a { color: #2563eb; }
-  .muted { color: #5c6670; font-size: 0.9rem; }
+  a { color: #e5e1e4; }
+  .muted { color: #919095; font-size: 0.9rem; }
   .error {
-    border: 1px solid #e3b5b5;
-    background: #fdeeee;
-    border-radius: 8px;
+    border: 1px solid rgba(229, 225, 228, 0.3);
+    background: rgba(229, 225, 228, 0.06);
+    color: #e5e1e4;
+    border-radius: 6px;
     padding: 12px 14px;
     margin: 0 0 16px;
     font-size: 0.92rem;
@@ -151,4 +146,21 @@ export function redirectResponse(
   headers.set("Location", location);
   headers.set("Cache-Control", "no-store");
   return new Response(null, { status: 302, headers });
+}
+
+/** Same-origin check for browser form/API mutations. */
+export function hasValidOrigin(request: Request): boolean {
+  const origin = request.headers.get("Origin");
+  return origin !== null && origin === new URL(request.url).origin;
+}
+
+/** Parses a JSON object body, returning null for anything else. */
+export async function readJsonObject(request: Request): Promise<Record<string, unknown> | null> {
+  try {
+    const body: unknown = await request.json();
+    if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+    return body as Record<string, unknown>;
+  } catch {
+    return null;
+  }
 }

@@ -1,4 +1,5 @@
-import { createSignal, onMount, Show } from "solid-js";
+import { createSignal, onMount, Show, type Component } from "solid-js";
+import { Dynamic } from "solid-js/web";
 import { api, type SessionInfo } from "./api";
 import AppShell, { type Page } from "./components/AppShell";
 import { Card } from "./components/Card";
@@ -8,21 +9,22 @@ import Consent from "./pages/Consent";
 import Console from "./pages/Console";
 import DeviceVerify from "./pages/DeviceVerify";
 import Landing from "./pages/Landing";
+import InviteRequiredPage from "./pages/InviteRequiredPage";
 import Login from "./pages/Login";
 
 function NotFound() {
   return (
     <div class="mx-auto flex w-full max-w-md flex-col">
       <Card class="items-center gap-3 p-8 text-center">
-        <h1 class="font-display text-[32px] font-medium leading-10 tracking-[-0.4px] text-on-surface">
+        <h1 class="font-headline text-page-title text-ink-primary">
           Page not found
         </h1>
-        <p class="text-[15px] leading-6 text-on-surface-variant">
+        <p class="text-body-md text-ink-secondary">
           That page does not exist.
         </p>
         <a
           href="/"
-          class="font-body text-sm font-medium leading-5 tracking-[0.1px] text-on-surface underline decoration-outline-variant underline-offset-4 transition-colors hover:decoration-on-surface"
+          class="font-label text-label-md text-ink-primary underline decoration-border underline-offset-4 transition-colors hover:decoration-ink-secondary"
         >
           Go home
         </a>
@@ -34,8 +36,20 @@ function NotFound() {
 export default function App() {
   const [session, setSession] = createSignal<SessionInfo | null>(null);
   const [loading, setLoading] = createSignal(true);
+  const [labPage, setLabPage] = createSignal<Component | null>(null);
+
+  const path = window.location.pathname;
+  const isLab = import.meta.env.DEV && path === "/lab";
+  const frameless =
+    path === "/device" ||
+    path === "/authorize" ||
+    path === "/login" ||
+    path === "/invite-required";
 
   onMount(async () => {
+    if (import.meta.env.DEV && path === "/lab") {
+      void import("./pages/Lab").then((module) => setLabPage(() => module.default));
+    }
     try {
       setSession(await api<SessionInfo>("/api/session"));
     } catch {
@@ -45,21 +59,12 @@ export default function App() {
     }
   });
 
-  const path = window.location.pathname;
   const page: Page =
-    path === "/"
-      ? "overview"
-      : path === "/login"
-        ? "login"
-        : path === "/console"
-          ? "console"
-          : path === "/admin" || path === "/admin/invites"
-            ? "admin"
-            : path === "/device"
-            ? "device"
-            : path === "/authorize"
-              ? "authorize"
-              : "overview";
+    path === "/console"
+      ? "console"
+      : path === "/admin" || path === "/admin/invites"
+        ? "admin"
+        : "overview";
 
   document.title =
     path === "/"
@@ -72,36 +77,66 @@ export default function App() {
             ? "Sign in · shellbri"
             : path === "/device"
               ? "Verify device · shellbri"
-              : path === "/authorize"
-                ? "Authorize · shellbri"
-                : "Not found · shellbri";
+              : path === "/invite-required"
+                ? "Invite required · shellbri"
+                : path === "/authorize"
+                  ? "Authorize · shellbri"
+                  : isLab
+                    ? "Lab · shellbri"
+                    : "Not found · shellbri";
 
   return (
     <Show
       when={!loading()}
       fallback={
-        <div class="flex min-h-screen items-center justify-center bg-surface">
+        <div
+          class={`flex min-h-dvh items-center justify-center ${
+            frameless || isLab ? "bg-canvas" : "bg-surface"
+          }`}
+        >
           <Spinner class="h-8 w-8" />
         </div>
       }
     >
-      <AppShell session={session()} page={page} minimal={path === "/login"}>
-        {path === "/" ? (
-          <Landing session={session()} />
-        ) : path === "/login" ? (
-          <Login session={session()} />
-        ) : path === "/console" ? (
-          <Console session={session()} />
-        ) : path === "/admin" || path === "/admin/invites" ? (
-          <AdminInvites />
-        ) : path === "/device" ? (
-          <DeviceVerify />
-        ) : path === "/authorize" ? (
-          <Consent />
-        ) : (
-          <NotFound />
-        )}
-      </AppShell>
+      <Show
+        when={isLab}
+        fallback={
+          frameless ? (
+            path === "/login" ? (
+              <Login session={session()} />
+            ) : path === "/device" ? (
+              <DeviceVerify />
+            ) : path === "/invite-required" ? (
+              <InviteRequiredPage />
+            ) : (
+              <Consent />
+            )
+          ) : (
+            <AppShell session={session()} page={page}>
+              {path === "/" ? (
+                <Landing session={session()} />
+              ) : path === "/console" ? (
+                <Console session={session()} />
+              ) : path === "/admin" || path === "/admin/invites" ? (
+                <AdminInvites />
+              ) : (
+                <NotFound />
+              )}
+            </AppShell>
+          )
+        }
+      >
+        <Show
+          when={labPage()}
+          fallback={
+            <div class="grid min-h-dvh place-items-center bg-canvas">
+              <Spinner class="h-8 w-8" />
+            </div>
+          }
+        >
+          {(component) => <Dynamic component={component()} />}
+        </Show>
+      </Show>
     </Show>
   );
 }

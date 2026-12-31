@@ -1,26 +1,25 @@
 import { splitProps, type JSX } from "solid-js";
 
-export type ButtonVariant = "primary" | "secondary" | "ghost" | "destructive";
-export type ButtonSize = "sm" | "md";
+type ButtonVariant = "primary" | "secondary" | "destructive";
+type ButtonSize = "sm" | "md";
 
 const BASE =
-  "inline-flex items-center justify-center gap-2 rounded font-body font-medium tracking-[0.1px] transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline disabled:pointer-events-none disabled:opacity-50";
+  "inline-flex select-none whitespace-nowrap items-center justify-center gap-2 rounded-[6px] font-label transition-[color,background-color,border-color,opacity,transform] duration-[120ms] ease-out active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-50 disabled:active:scale-100";
 
 const VARIANTS: Record<ButtonVariant, string> = {
-  primary: "bg-primary text-on-primary hover:bg-white",
+  primary: "btn-graphite text-ink-primary",
   secondary:
-    "border border-outline-variant bg-surface-low text-on-surface hover:bg-surface-high",
-  ghost: "text-on-surface-variant hover:bg-surface-container hover:text-on-surface",
+    "border border-border bg-surface-elevated text-ink-body hover:border-ink-dim hover:bg-surface-card hover:text-ink-primary",
   destructive:
-    "border border-error-container bg-error-container text-on-error-container hover:bg-surface-high",
+    "border border-border bg-surface-elevated text-ink-body hover:border-ink-dim hover:bg-surface-card hover:text-ink-primary",
 };
 
 const SIZES: Record<ButtonSize, string> = {
-  sm: "px-3 py-1.5 text-[13px] leading-5",
-  md: "px-4 py-2 text-sm leading-5",
+  sm: "h-7 px-2.5 text-label-sm",
+  md: "h-10 px-4 text-label-md",
 };
 
-export function buttonClass(
+function buttonClass(
   variant: ButtonVariant = "secondary",
   size: ButtonSize = "md",
   extra?: string

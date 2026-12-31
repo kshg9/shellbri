@@ -1,8 +1,11 @@
 import fs from "node:fs";
+import { isUtf8 } from "node:buffer";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { createTwoFilesPatch } from "diff";
 import { z } from "zod";
 import {
+  attachFileSchema,
   editFileSchema,
   listDirectorySchema,
   readFileSchema,
@@ -14,6 +17,7 @@ import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, errorResult, formatBytes, pageNot
 
 // Re-exported so the daemon can validate args without importing protocol twice.
 export {
+  attachFileSchema,
   editFileSchema,
   listDirectorySchema,
   readFileSchema,
@@ -23,6 +27,30 @@ export {
 // Per-stream capture budgets, mirroring the exec tool. Over-budget content is
 // drained and dropped; the result always says what was truncated.
 const LIST_ENTRY_LIMIT = 500;
+const ATTACH_MAX_BYTES = 5 * 1024 * 1024;
+const ATTACH_MAX_TEXT_BYTES = 64 * 1024;
+
+const MIME_BY_EXTENSION: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".bmp": "image/bmp",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".tif": "image/tiff",
+  ".tiff": "image/tiff",
+  ".avif": "image/avif",
+  ".mp3": "audio/mpeg",
+  ".wav": "audio/wav",
+  ".ogg": "audio/ogg",
+  ".m4a": "audio/mp4",
+  ".flac": "audio/flac",
+  ".aac": "audio/aac",
+  ".opus": "audio/opus",
+  ".pdf": "application/pdf",
+};
 
 // Per-path in-process mutex for mutating fs tools. Reads and exec stay unlocked.
 const pathLocks = new Map<string, Promise<void>>();
@@ -234,6 +262,153 @@ export async function readFile(
   }
 
   return textToolResult(output);
+}
+
+function sniffAttachmentMime(bytes: Buffer): string | undefined {
+  if (bytes.length >= 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return "image/png";
+  }
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (bytes.length >= 3 && bytes.subarray(0, 3).toString("latin1") === "GIF") {
+    return "image/gif";
+  }
+  if (
+    bytes.length >= 12 &&
+    bytes.subarray(0, 4).toString("latin1") === "RIFF" &&
+    bytes.subarray(8, 12).toString("latin1") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  if (bytes.length >= 4 && bytes.subarray(0, 4).toString("latin1") === "%PDF") {
+    return "application/pdf";
+  }
+  return undefined;
+}
+
+function attachmentMime(filePath: string, bytes: Buffer): string | undefined {
+  const extension = path.extname(filePath).toLowerCase();
+  return MIME_BY_EXTENSION[extension] ?? sniffAttachmentMime(bytes);
+}
+
+// Native MCP image blocks work best for raster formats LLM vision APIs accept;
+// vector/other image formats go through as embedded resources instead.
+const NATIVE_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+]);
+
+/**
+ * Retrieve one workspace file as MCP content without copying it manually.
+ * This is intentionally explicit and size-capped: images/audio return native
+ * content blocks, PDFs/other binaries return an embedded resource blob, and
+ * small text files return text. Prefer `read` for text/code; only use this
+ * when the user or task actually needs the file itself.
+ */
+export async function attachFile(
+  args: z.infer<typeof attachFileSchema>,
+  ctx: FsToolContext
+): Promise<DeviceToolResult> {
+  const resolved = resolveExisting(ctx, args.path);
+  if (!resolved.ok) return errorResult(resolved.message);
+
+  const stat = statExists(resolved.path);
+  if (!stat.exists) return errorResult(`Path does not exist: ${resolved.path}`);
+  if (stat.isDirectory) {
+    return errorResult(`Path is a directory: ${resolved.path}`, "Use ls to list entries, or attach a specific file.");
+  }
+
+  const size = fs.statSync(resolved.path).size;
+  if (size > ATTACH_MAX_BYTES) {
+    return errorResult(
+      `File is too large to attach (${formatBytes(size)}; limit ${formatBytes(ATTACH_MAX_BYTES)}).`,
+      "Use read with offset/limit for text, or inspect the file locally with exec."
+    );
+  }
+
+  let bytes: Buffer;
+  try {
+    bytes = await fs.promises.readFile(resolved.path);
+  } catch (error) {
+    return errorResult(`Could not read file: ${errorMessage(error)}`);
+  }
+  if (bytes.length === 0) {
+    return textToolResult(`File is empty: ${resolved.path}`);
+  }
+
+  const mimeType = attachmentMime(resolved.path, bytes);
+  if (mimeType !== undefined && NATIVE_IMAGE_MIMES.has(mimeType)) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Attached ${resolved.path} (${mimeType}, ${formatBytes(bytes.length)}) as an image.`,
+        },
+        { type: "image", data: bytes.toString("base64"), mimeType },
+      ],
+    };
+  }
+  if (mimeType?.startsWith("audio/")) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Attached ${resolved.path} (${mimeType}, ${formatBytes(bytes.length)}) as audio.`,
+        },
+        { type: "audio", data: bytes.toString("base64"), mimeType },
+      ],
+    };
+  }
+  if (mimeType !== undefined) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: `Attached ${resolved.path} (${mimeType}, ${formatBytes(bytes.length)}) as an embedded resource.`,
+        },
+        {
+          type: "resource",
+          resource: {
+            uri: pathToFileURL(resolved.path).href,
+            mimeType,
+            blob: bytes.toString("base64"),
+          },
+        },
+      ],
+    };
+  }
+
+  if (!bytes.includes(0) && isUtf8(bytes)) {
+    if (bytes.length > ATTACH_MAX_TEXT_BYTES) {
+      return errorResult(
+        `Text file is too large to attach (${formatBytes(bytes.length)}; limit ${formatBytes(ATTACH_MAX_TEXT_BYTES)}).`,
+        "Use read with offset/limit to page through it instead."
+      );
+    }
+    return {
+      content: [{ type: "text", text: bytes.toString("utf8") }],
+    };
+  }
+
+  return {
+    content: [
+      {
+        type: "text",
+        text: `Attached ${resolved.path} (${formatBytes(bytes.length)}) as a binary embedded resource.`,
+      },
+      {
+        type: "resource",
+        resource: {
+          uri: pathToFileURL(resolved.path).href,
+          mimeType: "application/octet-stream",
+          blob: bytes.toString("base64"),
+        },
+      },
+    ],
+  };
 }
 
 /** Create parent directories, then write or append to a file. */

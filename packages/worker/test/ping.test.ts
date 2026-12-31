@@ -35,6 +35,7 @@ describe("MCP tools", () => {
       "list_devices",
       "exec",
       "read",
+      "attach_file",
       "write",
       "edit",
       "ls",
@@ -55,6 +56,9 @@ describe("MCP tools", () => {
     expect(exec?.annotations?.openWorldHint).toBe(true);
     const read = result.tools.find((tool) => tool.name === "read");
     expect(read?.annotations?.readOnlyHint).toBe(true);
+    const attach = result.tools.find((tool) => tool.name === "attach_file");
+    expect(attach?.annotations?.readOnlyHint).toBe(true);
+    expect(attach?.description).toContain("sparingly");
   });
 
   it("runs ping with and without a message", async () => {

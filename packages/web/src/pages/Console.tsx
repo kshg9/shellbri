@@ -1,4 +1,5 @@
 import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { RollingNumber } from "@kitlangton/rolling-number/solid";
 import { ApiError, api, formatDate, providerLabel, type SessionInfo } from "../api";
 import Alert from "../components/Alert";
 import { Button } from "../components/Button";
@@ -8,6 +9,7 @@ import Icon from "../components/Icon";
 import PageHeader from "../components/PageHeader";
 import Spinner from "../components/Spinner";
 import StatusPill from "../components/StatusPill";
+import { useReducedMotion } from "../lib/craft";
 
 interface Device {
   id: string;
@@ -19,6 +21,7 @@ interface Device {
 }
 
 export default function Console(props: { session: SessionInfo | null }) {
+  const reduced = useReducedMotion();
   const [devices, setDevices] = createSignal<Device[]>([]);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
@@ -71,6 +74,7 @@ export default function Console(props: { session: SessionInfo | null }) {
     }
   };
 
+  const onlineCount = () => devices().filter((device) => device.online).length;
   const mcpUrl = () => props.session?.mcpUrl ?? "";
   const origin = () => {
     try {
@@ -86,13 +90,13 @@ export default function Console(props: { session: SessionInfo | null }) {
   };
 
   return (
-    <div class="flex flex-col gap-8">
+    <div class="flex flex-col gap-6">
       <PageHeader
         eyebrow={eyebrow()}
         title="Devices"
         actions={
-          <Button variant="secondary" size="md" onClick={() => void load()}>
-            <Icon name="refresh" />
+          <Button variant="primary" size="md" onClick={() => void load()}>
+            <Icon name="refresh" class="h-4 w-4 text-ink-secondary" />
             Refresh
           </Button>
         }
@@ -102,106 +106,112 @@ export default function Console(props: { session: SessionInfo | null }) {
         <Alert tone="error">{error()}</Alert>
       </Show>
 
-      <section aria-label="Connect an MCP client">
-        <Card>
-          <CardHeader>
-            <CardTitle>Connect an MCP client</CardTitle>
-            <CardDescription>
-              Add this URL as an MCP connector. Sign-in happens in your browser; you do not need a
-              client ID or client secret.
-            </CardDescription>
-          </CardHeader>
-          <CodeField value={mcpUrl()} label="MCP connector URL" />
-        </Card>
-      </section>
+      <Card aria-label="Connect an MCP client">
+        <CardHeader>
+          <CardTitle>Connect an MCP client</CardTitle>
+          <CardDescription>
+            Add this URL as an MCP connector. Sign-in happens in your browser; you do not need a
+            client ID or client secret.
+          </CardDescription>
+        </CardHeader>
+        <CodeField value={mcpUrl()} label="MCP connector URL" />
+      </Card>
 
-      <section aria-label="Add a device">
-        <Card>
-          <CardHeader>
-            <CardTitle>Add a device</CardTitle>
-            <CardDescription>
-              Run this on the machine you want to connect. Confirm the 8-character code in the
-              browser while signed in.
-            </CardDescription>
-          </CardHeader>
-          <CodeField value={connectCommand()} label="shellbri connect command" />
-          <p class="text-pretty text-sm leading-6 text-outline">
-            The CLI keeps the device connected in the terminal. Run{" "}
-            <code class="font-mono text-on-surface-variant">npx @shellbri/cli daemon</code> to
-            reconnect later without re-pairing.
-          </p>
-        </Card>
-      </section>
+      <Card aria-label="Add a device">
+        <CardHeader>
+          <CardTitle>Add a device</CardTitle>
+          <CardDescription>
+            Run this on the machine you want to connect. Confirm the 8-character code in the
+            browser while signed in.
+          </CardDescription>
+        </CardHeader>
+        <CodeField value={connectCommand()} label="CLI connect command" />
+        <CardDescription>
+          The CLI keeps the device connected in the terminal. Run{" "}
+          <span class="font-mono text-mono-sm text-ink-body">npx @shellbri/cli daemon</span> to
+          reconnect later without re-pairing.
+        </CardDescription>
+      </Card>
 
-      <section aria-label="Paired devices">
-        <Card>
-          <header class="flex items-center justify-between gap-4">
+      <article
+        aria-label="Paired devices"
+        class="overflow-hidden rounded-md border border-border bg-surface-elevated"
+      >
+        <header class="flex items-center justify-between gap-4 border-b border-border px-6 py-4">
+          <div class="flex min-w-0 items-center gap-2">
             <CardTitle>Paired devices</CardTitle>
-            <Show when={devices().length > 0}>
-              <button
-                type="button"
-                class="font-body text-sm font-medium leading-5 tracking-[0.1px] text-error transition-colors duration-150 hover:text-on-error-container disabled:pointer-events-none disabled:opacity-50"
-                disabled={busy() !== null}
-                onClick={() => void revokeAll()}
-              >
-                Revoke all
-              </button>
-            </Show>
-          </header>
+            <span class="inline-flex items-center rounded-sm border border-border bg-surface-card px-2 py-0.5 font-mono text-mono-sm text-ink-secondary tabular-nums">
+              <RollingNumber value={onlineCount()} animated={!reduced()} duration={420} />
+              <span class="ml-1">online</span>
+              <span class="mx-1" aria-hidden="true">
+                ·
+              </span>
+              <RollingNumber value={devices().length} animated={!reduced()} duration={420} />
+              <span class="ml-1">paired</span>
+            </span>
+          </div>
+          <Show when={devices().length > 0}>
+            <button
+              type="button"
+              class="shrink-0 rounded-sm font-label text-label-md text-ink-secondary transition-colors duration-[120ms] ease-out hover:text-ink-primary active:scale-[0.98] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-50"
+              disabled={busy() !== null}
+              onClick={() => void revokeAll()}
+            >
+              Revoke all
+            </button>
+          </Show>
+        </header>
 
+        <Show
+          when={!loading()}
+          fallback={
+            <div class="flex justify-center py-8">
+              <Spinner />
+            </div>
+          }
+        >
           <Show
-            when={!loading()}
+            when={devices().length > 0}
             fallback={
-              <div class="flex justify-center py-6">
-                <Spinner />
-              </div>
+              <p class="px-6 py-8 text-center font-body text-body-sm text-ink-secondary">
+                No devices paired yet.
+              </p>
             }
           >
-            <Show
-              when={devices().length > 0}
-              fallback={
-                <p class="py-4 text-center text-sm leading-6 text-outline">
-                  No devices paired yet.
-                </p>
-              }
-            >
-              <div class="flex flex-col gap-3">
-                <For each={devices()}>
-                  {(device) => (
-                    <div class="flex flex-col justify-between gap-4 rounded border border-outline-variant bg-surface-lowest p-4 sm:flex-row sm:items-center">
-                      <div class="flex min-w-0 flex-col gap-1">
-                        <div class="flex items-center gap-2">
-                          <h3 class="truncate font-body text-[17px] font-medium leading-6 text-on-surface">
-                            {device.name}
-                          </h3>
-                          <StatusPill online={device.online} />
-                        </div>
-                        <p class="font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline tabular-nums">
-                          {device.platform} · paired {formatDate(device.createdAt)}
-                        </p>
-                        <p class="font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline tabular-nums">
-                          {device.online
-                            ? "Daemon connected"
-                            : `Last seen ${formatDate(device.lastSeenAt)}`}
-                        </p>
+            <div class="divide-y divide-border">
+              <For each={devices()}>
+                {(device) => (
+                  <div class="flex flex-col justify-between gap-4 px-6 py-4 sm:flex-row sm:items-center">
+                    <div class="flex min-w-0 flex-col gap-1">
+                      <div class="flex items-center gap-2">
+                        <span class="truncate font-label text-label-md text-ink-primary">
+                          {device.name}
+                        </span>
+                        <StatusPill online={device.online} />
                       </div>
-                      <Button
-                        variant="destructive"
-                        size="md"
-                        class="shrink-0 self-start sm:self-center"
-                        disabled={busy() === device.id}
-                        onClick={() => void revoke(device.id)}
-                      >
-                        {busy() === device.id ? "Removing..." : "Remove"}
-                      </Button>
+                      <p class="font-mono text-mono-sm text-ink-secondary tabular-nums">
+                        {device.platform} · paired {formatDate(device.createdAt)} ·{" "}
+                        {device.online
+                          ? "Daemon connected"
+                          : `Last seen ${formatDate(device.lastSeenAt)}`}
+                      </p>
                     </div>
-                  )}
-                </For>
-              </div>
-            </Show>
+                    <Button
+                      variant="primary"
+                      size="md"
+                      class="h-9 shrink-0 self-start sm:self-center"
+                      disabled={busy() === device.id}
+                      onClick={() => void revoke(device.id)}
+                    >
+                      {busy() === device.id ? "Removing..." : "Remove"}
+                    </Button>
+                  </div>
+                )}
+              </For>
+            </div>
           </Show>
-        </Card>
-      </section>
+        </Show>
+      </article>
     </div>
   );
 }

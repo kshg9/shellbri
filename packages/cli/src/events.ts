@@ -113,6 +113,8 @@ export function summarizeToolCall(tool: string, args: unknown): string {
     case "edit":
     case "ls":
       return stringArg(record, "path") ?? ".";
+    case "attach_file":
+      return stringArg(record, "path") ?? "";
     case "find": {
       const pattern = stringArg(record, "pattern") ?? "";
       const root = stringArg(record, "searchRoot");

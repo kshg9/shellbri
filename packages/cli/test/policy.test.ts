@@ -3,10 +3,11 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { buildPolicy, checkCommand, describePolicy } from "../src/policy.js";
-import { readFile, writeFile } from "../src/fs-tools.js";
+import { attachFile, readFile, writeFile } from "../src/fs-tools.js";
 import { runExec } from "../src/exec.js";
 import { startProcess } from "../src/process-sessions.js";
 import type { FsToolContext } from "../src/fs-tools.js";
+import type { DeviceToolResult } from "@shellbri/protocol";
 
 const tempDirs: string[] = [];
 let root: string;
@@ -20,8 +21,10 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function text(result: { content: Array<{ text: string }> }): string {
-  return result.content.map((part) => part.text).join("\n");
+function text(result: DeviceToolResult): string {
+  return result.content
+    .map((part) => (part.type === "text" ? part.text : ""))
+    .join("\n");
 }
 
 describe("local policy", () => {
@@ -54,6 +57,10 @@ describe("local policy", () => {
     const read = await readFile({ path: "secret/token.txt" }, ctx);
     expect(read.isError).toBe(true);
     expect(text(read)).toContain("blocked by local policy");
+
+    const attach = await attachFile({ path: "secret/token.txt" }, ctx);
+    expect(attach.isError).toBe(true);
+    expect(text(attach)).toContain("blocked by local policy");
 
     const write = await writeFile({ path: "secret/new.txt", content: "x" }, ctx);
     expect(write.isError).toBe(true);

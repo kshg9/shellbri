@@ -2,12 +2,11 @@ export type IconName =
   | "refresh"
   | "copy"
   | "check"
-  | "terminal"
   | "github"
   | "google"
   | "alert"
   | "info"
-  | "external";
+  | "shield";
 
 export default function Icon(props: { name: IconName; class?: string }) {
   const cls = () => props.class ?? "h-4 w-4";
@@ -23,19 +22,19 @@ export default function Icon(props: { name: IconName; class?: string }) {
       return (
         <svg viewBox="0 0 24 24" class={cls()} aria-hidden="true">
           <path
-            fill="#4285F4"
+            fill="currentColor"
             d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3h3.88c2.27-2.09 3.54-5.17 3.54-8.87Z"
           />
           <path
-            fill="#34A853"
+            fill="currentColor"
             d="M12 24c3.24 0 5.96-1.07 7.95-2.91l-3.88-3c-1.08.72-2.45 1.15-4.07 1.15-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09A12 12 0 0 0 12 24Z"
           />
           <path
-            fill="#FBBC05"
+            fill="currentColor"
             d="M5.27 14.28A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.37-2.28V6.63H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.37l3.98-3.09Z"
           />
           <path
-            fill="#EA4335"
+            fill="currentColor"
             d="M12 4.75c1.76 0 3.34.61 4.59 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.63l3.98 3.09C6.22 6.86 8.87 4.75 12 4.75Z"
           />
         </svg>
@@ -87,22 +86,6 @@ export default function Icon(props: { name: IconName; class?: string }) {
           <path d="m5 12 4.5 4.5L19 7" />
         </svg>
       );
-    case "terminal":
-      return (
-        <svg
-          viewBox="0 0 24 24"
-          class={cls()}
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.75"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-          aria-hidden="true"
-        >
-          <path d="m4 17 6-6-6-6" />
-          <path d="M12 19h8" />
-        </svg>
-      );
     case "alert":
       return (
         <svg
@@ -137,7 +120,7 @@ export default function Icon(props: { name: IconName; class?: string }) {
           <path d="M12 8h.01" />
         </svg>
       );
-    case "external":
+    case "shield":
       return (
         <svg
           viewBox="0 0 24 24"
@@ -149,9 +132,8 @@ export default function Icon(props: { name: IconName; class?: string }) {
           stroke-linejoin="round"
           aria-hidden="true"
         >
-          <path d="M15 3h6v6" />
-          <path d="M10 14 21 3" />
-          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+          <path d="m9 12 2 2 4-4" />
         </svg>
       );
   }

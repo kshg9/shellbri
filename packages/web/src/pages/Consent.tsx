@@ -1,12 +1,12 @@
 import { createSignal, For, onMount, Show } from "solid-js";
 import { api, providerLabel } from "../api";
-import Alert from "../components/Alert";
+import AuthFrame from "../components/AuthFrame";
 import { Button } from "../components/Button";
-import { Card } from "../components/Card";
 import Icon from "../components/Icon";
 import Spinner from "../components/Spinner";
+import StatusBanner from "../components/StatusBanner";
 
-interface ConsentInfo {
+export interface ConsentInfo {
   handle: string;
   clientName: string;
   clientDomain: string | null;
@@ -15,6 +15,227 @@ interface ConsentInfo {
   scope: string[];
   user: { login: string; provider: string } | null;
   providers: string[];
+}
+
+export function ConsentView(props: {
+  info: ConsentInfo | null;
+  selected: string[];
+  error: string | null;
+  busy: boolean;
+  onToggleScope: (scope: string) => void;
+  onDecide: (decision: string) => void;
+  onSwitchAccount?: () => void;
+}) {
+  const title = () => {
+    if (props.info) return `Authorize ${props.info.clientName}`;
+    if (props.error) return "Authorization error";
+    return "Authorize";
+  };
+
+  const meta = () => {
+    const info = props.info;
+    if (!info) return "OAuth 2.1 · shellbri";
+    return (
+      <>
+        <span class="font-mono text-ink-body">{info.user?.login ?? "not signed in"}</span>
+        <span class="mx-1.5 text-ink-dim" aria-hidden="true">
+          ·
+        </span>
+        <span>{info.clientDomain ?? info.redirectHost}</span>
+      </>
+    );
+  };
+
+  return (
+    <AuthFrame title={title()} meta={meta()}>
+      <Show
+        when={props.info}
+        fallback={
+          <Show
+            when={props.error}
+            fallback={
+              <div class="flex min-h-[38px] items-center py-2">
+                <Spinner class="h-5 w-5" />
+              </div>
+            }
+          >
+            {(message) => (
+              <>
+                <StatusBanner tone="error" title="Could not continue">
+                  {message()}
+                </StatusBanner>
+                <p class="mt-3 text-ui leading-snug text-ink-secondary">
+                  Close this tab and start again from your app.
+                </p>
+                <div class="mt-4 flex items-center text-ui text-ink-secondary">
+                  <a href="/" class="transition-colors hover:text-ink-primary">
+                    Back to overview
+                  </a>
+                </div>
+              </>
+            )}
+          </Show>
+        }
+      >
+        {(current) => (
+          <>
+            <div class="w-full divide-y divide-border rounded-[6px] border border-border bg-surface">
+              <div class="flex items-start gap-3 px-3.5 py-3">
+                <span class="mt-0.5 shrink-0 rounded-sm border border-border bg-surface-elevated px-1.5 py-0.5 font-mono text-micro uppercase text-ink-primary">
+                  mcp
+                </span>
+                <div class="min-w-0 text-ui leading-snug text-ink-body">
+                  <p>Execute remote shell tools on paired devices.</p>
+                  <Show when={current().scope.length > 1}>
+                    <div class="mt-1.5 flex flex-wrap gap-x-3 gap-y-1">
+                      <For each={current().scope}>
+                        {(scope) => (
+                          <label class="inline-flex cursor-pointer items-center gap-1.5 font-mono text-meta text-ink-primary">
+                            <input
+                              type="checkbox"
+                              class="h-3.5 w-3.5 shrink-0 cursor-pointer accent-[#c8c5cb]"
+                              checked={props.selected.includes(scope)}
+                              onChange={() => props.onToggleScope(scope)}
+                            />
+                            {scope}
+                          </label>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
+              </div>
+              <div class="flex items-center justify-between gap-3 px-3.5 py-2.5 text-meta">
+                <span class="shrink-0 text-ink-secondary">Account</span>
+                <Show
+                  when={current().user}
+                  fallback={
+                    <span class="inline-flex min-w-0 items-center gap-1.5 font-mono text-ink-secondary">
+                      <span class="h-1.5 w-1.5 shrink-0 rounded-full border border-ink-secondary" aria-hidden="true" />
+                      <span class="truncate">Not signed in</span>
+                    </span>
+                  }
+                >
+                  {(user) => (
+                    <span class="inline-flex min-w-0 items-center gap-1.5 font-mono text-ink-primary">
+                      <span class="h-1.5 w-1.5 shrink-0 rounded-full bg-ink-primary" aria-hidden="true" />
+                      <span class="truncate">
+                        {user().login} · {providerLabel(user().provider)}
+                      </span>
+                    </span>
+                  )}
+                </Show>
+              </div>
+            </div>
+
+            <p class="mt-3 text-meta leading-snug text-ink-secondary">
+              <Show when={current().clientDomain} fallback="Unverified client.">
+                Published by{" "}
+                <span class="text-ink-body">{current().clientDomain}</span>.
+              </Show>{" "}
+              Access will be sent to{" "}
+              <span class="text-ink-body">{current().redirectHost}</span>.
+            </p>
+
+            <Show when={current().redirectIsLoopback}>
+              <div class="mt-3">
+                <StatusBanner tone="warning" title="This sends access to an app on your computer.">
+                  Continue only if you just started signing in from it.
+                </StatusBanner>
+              </div>
+            </Show>
+
+            <Show when={props.error}>
+              {(message) => (
+                <div class="mt-3">
+                  <StatusBanner tone="error" title="Authorization failed">
+                    {message()}
+                  </StatusBanner>
+                </div>
+              )}
+            </Show>
+
+            <Show
+              when={current().user}
+              fallback={
+                <div class="mt-6 flex flex-col gap-3">
+                  <p class="text-ui leading-snug text-ink-secondary">
+                    Sign in to allow this app to use your shellbri account.
+                  </p>
+                  <div class="flex flex-col gap-2">
+                    <For each={current().providers}>
+                      {(provider, index) => (
+                        <Button
+                          variant={index() === 0 ? "primary" : "secondary"}
+                          class="h-10 w-full rounded-[6px] text-ui"
+                          disabled={props.busy}
+                          onClick={() => props.onDecide(provider)}
+                        >
+                          <Icon name={provider === "github" ? "github" : "google"} class="h-4 w-4" />
+                          Continue with {providerLabel(provider)}
+                        </Button>
+                      )}
+                    </For>
+                  </div>
+                  <div class="mt-1 flex w-full items-center justify-between text-ui text-ink-secondary">
+                    <button
+                      type="button"
+                      class="transition-colors hover:text-ink-primary disabled:pointer-events-none disabled:opacity-40"
+                      disabled={props.busy}
+                      onClick={() => props.onDecide("deny")}
+                    >
+                      Deny
+                    </button>
+                    <a href="/console" class="transition-colors hover:text-ink-primary">
+                      Console
+                    </a>
+                  </div>
+                </div>
+              }
+            >
+              <>
+                <Button
+                  variant="primary"
+                  class="mt-6 h-10 w-full rounded-[6px] text-ui"
+                  disabled={props.busy}
+                  onClick={() => props.onDecide("approve")}
+                >
+                  <Icon name="check" class="h-4 w-4" />
+                  {props.busy ? "Approving..." : "Approve connection"}
+                </Button>
+                <div class="mt-4 flex w-full items-center justify-between text-ui text-ink-secondary">
+                  <div class="flex items-center gap-2">
+                    <button
+                      type="button"
+                      class="transition-colors hover:text-ink-primary disabled:pointer-events-none disabled:opacity-40"
+                      disabled={props.busy}
+                      onClick={() => props.onDecide("deny")}
+                    >
+                      Deny
+                    </button>
+                    <span class="text-border" aria-hidden="true">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      class="transition-colors hover:text-ink-primary disabled:pointer-events-none disabled:opacity-40"
+                      disabled={props.busy}
+                      onClick={() => props.onSwitchAccount?.()}
+                    >
+                      Switch account
+                    </button>
+                  </div>
+                  <a href="/console" class="transition-colors hover:text-ink-primary">
+                    Console
+                  </a>
+                </div>
+              </>
+            </Show>
+          </>
+        )}
+      </Show>
+    </AuthFrame>
+  );
 }
 
 export default function Consent() {
@@ -67,150 +288,28 @@ export default function Consent() {
     }
   };
 
+  const switchAccount = async () => {
+    if (busy()) return;
+    setBusy(true);
+    try {
+      await api("/api/logout", { method: "POST" });
+      const next = `${window.location.pathname}${window.location.search}`;
+      window.location.href = `/login?next=${encodeURIComponent(next)}`;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not switch account.");
+      setBusy(false);
+    }
+  };
+
   return (
-    <div class="mx-auto flex w-full max-w-lg flex-col">
-      <Show
-        when={info()}
-        fallback={
-          <Card class="gap-4 p-8">
-            <Show
-              when={error()}
-              fallback={
-                <div class="flex justify-center py-8">
-                  <Spinner class="h-8 w-8" />
-                </div>
-              }
-            >
-              <header class="flex flex-col gap-1">
-                <span class="font-mono text-[13px] leading-5 font-medium uppercase tracking-[0.4px] text-outline">
-                  Authorization request
-                </span>
-                <h1 class="font-display text-[32px] font-medium leading-10 tracking-[-0.4px] text-on-surface">
-                  Authorization error
-                </h1>
-              </header>
-              <Alert tone="error">{error()}</Alert>
-              <p class="text-[15px] leading-6 text-on-surface-variant">
-                Close this tab and start again from your app.
-              </p>
-            </Show>
-          </Card>
-        }
-      >
-        {(current) => (
-          <Card class="gap-6 p-8">
-            <header class="flex flex-col gap-1">
-              <span class="font-mono text-[13px] leading-5 font-medium uppercase tracking-[0.4px] text-outline">
-                Authorization request
-              </span>
-              <h1 class="font-display text-[32px] font-medium leading-10 tracking-[-0.4px] text-on-surface">
-                Allow {current().clientName} to access shellbri?
-              </h1>
-              <p class="text-pretty text-[15px] leading-6 text-on-surface-variant">
-                <Show
-                  when={current().clientDomain}
-                  fallback="This app registered itself; its name is not verified."
-                >
-                  Published by{" "}
-                  <span class="font-medium text-on-surface">{current().clientDomain}</span>.
-                </Show>{" "}
-                Access will be sent to{" "}
-                <span class="font-medium text-on-surface">{current().redirectHost}</span>.
-              </p>
-            </header>
-
-            <Show when={current().redirectIsLoopback}>
-              <Alert tone="warning">
-                <span class="font-medium">This sends access to an app on your computer.</span>{" "}
-                Continue only if you just started signing in from it.
-              </Alert>
-            </Show>
-
-            <Show when={current().scope.length > 0}>
-              <div class="flex flex-col gap-2">
-                <h2 class="font-mono text-[13px] leading-5 font-medium uppercase tracking-[0.4px] text-outline">
-                  Permissions
-                </h2>
-                <div class="flex flex-col gap-1.5">
-                  <For each={current().scope}>
-                    {(scope) => (
-                      <label class="flex cursor-pointer items-center gap-2 text-[15px] leading-6 text-on-surface">
-                        <input
-                          type="checkbox"
-                          class="h-4 w-4 accent-primary"
-                          checked={selected().includes(scope)}
-                          onChange={() => toggleScope(scope)}
-                        />
-                        <span class="font-mono text-sm">{scope}</span>
-                      </label>
-                    )}
-                  </For>
-                </div>
-              </div>
-            </Show>
-
-            <Show when={error()}>
-              <Alert tone="error">{error()}</Alert>
-            </Show>
-
-            <Show
-              when={current().user}
-              fallback={
-                <>
-                  <p class="text-[15px] leading-6 text-on-surface-variant">
-                    Sign in to allow this app to use your shellbri account.
-                  </p>
-                  <div class="flex flex-col gap-2">
-                    <For each={current().providers}>
-                      {(provider) => (
-                        <Button
-                          variant="primary"
-                          class="w-full"
-                          disabled={busy()}
-                          onClick={() => void decide(provider)}
-                        >
-                          <Icon name={provider === "github" ? "github" : "google"} />
-                          Continue with {providerLabel(provider)}
-                        </Button>
-                      )}
-                    </For>
-                    <Button variant="ghost" disabled={busy()} onClick={() => void decide("deny")}>
-                      Deny
-                    </Button>
-                  </div>
-                </>
-              }
-            >
-              {(user) => (
-                <>
-                  <p class="text-[15px] leading-6 text-on-surface-variant">
-                    Signed in as{" "}
-                    <span class="font-medium text-on-surface">{user().login}</span> via{" "}
-                    {providerLabel(user().provider)}.
-                  </p>
-                  <div class="flex gap-2">
-                    <Button
-                      variant="primary"
-                      class="flex-1"
-                      disabled={busy()}
-                      onClick={() => void decide("approve")}
-                    >
-                      Allow
-                    </Button>
-                    <Button variant="ghost" disabled={busy()} onClick={() => void decide("deny")}>
-                      Deny
-                    </Button>
-                  </div>
-                </>
-              )}
-            </Show>
-
-            <p class="text-[13px] leading-5 text-outline">
-              You can revoke this app's access later from your shellbri console.
-            </p>
-          </Card>
-        )}
-      </Show>
-    </div>
+    <ConsentView
+      info={info()}
+      selected={selected()}
+      error={error()}
+      busy={busy()}
+      onToggleScope={toggleScope}
+      onDecide={(decision) => void decide(decision)}
+      onSwitchAccount={() => void switchAccount()}
+    />
   );
 }

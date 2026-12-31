@@ -28,7 +28,7 @@ export default function Logo(props: { class?: string; title?: string }) {
           <path d="M107 80H62V126H98V172H53" />
           <path d="M132 80V172H170V126H132" />
         </g>
-        <rect x="189" y="163" width="44" height="18" fill="#f5a524" />
+        <rect x="189" y="163" width="44" height="18" fill="#c8c5cb" />
       </g>
     </svg>
   );

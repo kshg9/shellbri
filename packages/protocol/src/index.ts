@@ -6,6 +6,7 @@ export const DEFAULT_EXEC_TIMEOUT_MS = 30_000;
 export const MAX_EXEC_TIMEOUT_MS = 120_000;
 export const EXEC_TOOL_NAME = "exec";
 export const LIST_DEVICES_TOOL_NAME = "list_devices";
+export const ATTACH_FILE_TOOL_NAME = "attach_file";
 
 // Application close codes (4000-4999) for device WebSocket connections.
 export const CLOSE_REVOKED = 4001;
@@ -127,6 +128,12 @@ export const readFileSchema = z.object({
     .describe("Maximum lines to show (default 2000)."),
 });
 
+export const attachFileSchema = z.object({
+  path: fsPathSchema.describe(
+    "Workspace file to retrieve as MCP content (image, PDF, audio, or bounded text). Use sparingly; prefer read for text/code files."
+  ),
+});
+
 export const writeFileSchema = z.object({
   path: fsPathSchema.describe("File to create or overwrite."),
   content: z.string().max(2 * 1024 * 1024).describe("File content."),
@@ -183,6 +190,7 @@ const deviceArg = z
   .describe("Device name or id. Optional when exactly one device is online.");
 
 export const readInputSchema = readFileSchema.extend({ device: deviceArg });
+export const attachFileInputSchema = attachFileSchema.extend({ device: deviceArg });
 export const writeInputSchema = writeFileSchema.extend({ device: deviceArg });
 export const editInputSchema = editFileSchema.extend({ device: deviceArg });
 export const listDirectoryInputSchema = listDirectorySchema.extend({ device: deviceArg });
@@ -221,8 +229,44 @@ export const textContentSchema = z.object({
   text: z.string(),
 });
 
+export const imageContentSchema = z.object({
+  type: z.literal("image"),
+  data: z.string(),
+  mimeType: z.string(),
+});
+
+export const audioContentSchema = z.object({
+  type: z.literal("audio"),
+  data: z.string(),
+  mimeType: z.string(),
+});
+
+const textResourceContentsSchema = z.object({
+  uri: z.string().min(1),
+  mimeType: z.string().optional(),
+  text: z.string(),
+});
+
+const blobResourceContentsSchema = z.object({
+  uri: z.string().min(1),
+  mimeType: z.string().optional(),
+  blob: z.string(),
+});
+
+export const resourceContentSchema = z.object({
+  type: z.literal("resource"),
+  resource: z.union([textResourceContentsSchema, blobResourceContentsSchema]),
+});
+
+export const toolContentSchema = z.discriminatedUnion("type", [
+  textContentSchema,
+  imageContentSchema,
+  audioContentSchema,
+  resourceContentSchema,
+]);
+
 export const deviceToolResultSchema = z.object({
-  content: z.array(textContentSchema).min(1),
+  content: z.array(toolContentSchema).min(1),
   isError: z.boolean().optional(),
   structuredContent: z.record(z.string(), z.unknown()).optional(),
 });

@@ -99,6 +99,8 @@ describe("MCP server discovery metadata", () => {
       supportedVersions: expect.arrayContaining(["2026-07-28"]),
       capabilities: { tools: { listChanged: true } },
       instructions: expect.stringContaining("paired shellbri devices"),
+      ttlMs: 60_000,
+      cacheScope: "public",
       _meta: { "io.modelcontextprotocol/serverInfo": SERVER_INFO },
     });
 
@@ -113,6 +115,8 @@ describe("MCP server discovery metadata", () => {
     );
     expect(listed.response.status).toBe(200);
     expect(listed.message.result).toMatchObject({
+      ttlMs: 60_000,
+      cacheScope: "public",
       _meta: { "io.modelcontextprotocol/serverInfo": SERVER_INFO },
     });
   });

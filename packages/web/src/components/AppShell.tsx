@@ -1,17 +1,22 @@
 import { Show, type JSX } from "solid-js";
-import { api, providerLabel, type SessionInfo } from "../api";
+import { api, type SessionInfo } from "../api";
 import Icon from "./Icon";
 import Logo from "./Logo";
 
-export type Page = "overview" | "console" | "admin" | "login" | "device" | "authorize";
+export type Page = "overview" | "console" | "admin";
+
+const NAV_BUTTON_CLASS =
+  "btn-graphite inline-flex h-7 items-center rounded-sm px-2 font-nav text-nav-link uppercase whitespace-nowrap transition-colors duration-[120ms] ease-out focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent active:scale-[0.98]";
 
 function NavLink(props: { href: string; label: string; active: boolean }) {
   return (
     <a
       href={props.href}
       aria-current={props.active ? "page" : undefined}
-      class={`font-body text-sm font-medium leading-5 tracking-[0.1px] transition-colors duration-150 ${
-        props.active ? "text-on-surface" : "text-outline hover:text-on-surface"
+      class={`inline-flex h-7 shrink-0 items-center rounded-sm px-2 font-nav text-nav-link uppercase whitespace-nowrap transition-colors duration-[120ms] ease-out focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent ${
+        props.active
+          ? "bg-white/[0.08] text-ink-body"
+          : "text-ink-secondary hover:bg-nav-hover hover:text-ink-body"
       }`}
     >
       {props.label}
@@ -22,7 +27,6 @@ function NavLink(props: { href: string; label: string; active: boolean }) {
 export default function AppShell(props: {
   session: SessionInfo | null;
   page: Page;
-  minimal?: boolean;
   children: JSX.Element;
 }) {
   const signOut = async () => {
@@ -33,82 +37,70 @@ export default function AppShell(props: {
     }
   };
 
+  const links = () => (
+    <>
+      <NavLink href="/" label="Overview" active={props.page === "overview"} />
+      <NavLink href="/console" label="Console" active={props.page === "console"} />
+      <Show when={props.session?.user?.isAdmin}>
+        <NavLink href="/admin/invites" label="Invites" active={props.page === "admin"} />
+      </Show>
+    </>
+  );
+
   return (
-    <div class="flex min-h-screen flex-col bg-surface text-on-surface">
-      <header class="border-b border-outline-variant bg-surface">
-        <div class="mx-auto flex w-full max-w-4xl items-center justify-between gap-4 px-4 py-4 md:px-6">
+    <div class="flex min-h-dvh flex-col bg-surface text-ink-body">
+      <header class="sticky top-0 z-30 shrink-0 border-b border-border bg-nav-bg">
+        <div class="grid h-14 grid-cols-[1fr_auto_1fr] items-center px-6 md:h-[76px]">
           <a
             href="/"
-            class="inline-flex items-center gap-2 text-on-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-outline"
+            class="justify-self-start inline-flex items-center gap-2 rounded-sm px-2 py-1 transition-colors duration-[120ms] ease-out hover:bg-nav-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
           >
-            <Logo class="h-6 w-6 shrink-0 rounded-[4px]" />
-            <span class="font-body text-[17px] font-medium leading-6">shellbri</span>
-            <span class="hidden font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline sm:inline">
-              / control plane
-            </span>
+            <Logo class="h-6 w-6 shrink-0 rounded-sm" />
+            <span class="font-nav text-nav-brand text-ink-body whitespace-nowrap">ShellBri</span>
           </a>
 
-          <Show when={!props.minimal}>
-            <nav aria-label="Primary navigation" class="flex items-center gap-4">
-              <Show when={props.session?.user}>
-                {(user) => (
-                  <>
-                    <span class="hidden font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-outline sm:inline">
-                      {user().login} · {providerLabel(user().provider)}
-                    </span>
-                    <span
-                      class="hidden h-4 w-px bg-outline-variant sm:inline-block"
-                      aria-hidden="true"
-                    />
-                  </>
-                )}
-              </Show>
-              <NavLink href="/" label="Overview" active={props.page === "overview"} />
-              <NavLink href="/console" label="Console" active={props.page === "console"} />
-              <Show when={props.session?.user?.isAdmin}>
-                <NavLink href="/admin/invites" label="Invites" active={props.page === "admin"} />
-              </Show>
-              <Show
-                when={props.session?.user}
-                fallback={
-                  <NavLink href="/login" label="Sign in" active={props.page === "login"} />
-                }
+          <nav aria-label="Primary navigation" class="justify-self-center hidden items-center gap-1.5 md:flex">
+            {links()}
+          </nav>
+
+          <div class="justify-self-end flex items-center gap-2">
+            <Show when={props.session?.user}>
+              <button
+                type="button"
+                class={NAV_BUTTON_CLASS}
+                onClick={() => void signOut()}
               >
-                <button
-                  type="button"
-                  class="font-body text-sm font-medium leading-5 tracking-[0.1px] text-outline transition-colors duration-150 hover:text-on-surface"
-                  onClick={() => void signOut()}
-                >
-                  Sign out
-                </button>
-              </Show>
-            </nav>
-          </Show>
-        </div>
-      </header>
-
-      <main class="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-8 px-4 py-8 md:px-6 md:py-12">
-        {props.children}
-      </main>
-
-      <Show when={!props.minimal}>
-        <footer class="border-t border-outline-variant bg-surface">
-          <div class="mx-auto flex w-full max-w-4xl flex-col items-start justify-between gap-2 px-4 py-6 sm:flex-row sm:items-center md:px-6">
-            <p class="text-sm leading-6 text-outline">
-              shellbri · Remote MCP control plane deployed on Cloudflare Workers.
-            </p>
+                Sign out
+              </button>
+            </Show>
+            <Show when={!props.session?.user}>
+              <a href="/login" class={NAV_BUTTON_CLASS}>
+                Sign in
+              </a>
+            </Show>
             <a
               href="https://github.com/kshg9/shellbri"
               target="_blank"
-              rel="noreferrer"
-              class="inline-flex shrink-0 items-center gap-1.5 font-mono text-[13px] leading-5 font-medium tracking-[0.4px] text-on-surface-variant transition-colors hover:text-on-surface"
+              rel="noopener noreferrer"
+              aria-label="GitHub repository"
+              class="inline-flex h-7 w-7 items-center justify-center rounded-sm text-ink-secondary transition-colors duration-[120ms] ease-out hover:bg-nav-hover hover:text-ink-body focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-accent"
             >
-              Documentation · Self-hosted
-              <Icon name="external" class="h-3.5 w-3.5" />
+              <Icon name="github" class="h-5 w-5" />
             </a>
           </div>
-        </footer>
-      </Show>
+        </div>
+
+        <nav
+          aria-label="Primary navigation mobile"
+          class="flex items-center gap-1 overflow-x-auto border-t border-border px-4 py-1.5 md:hidden"
+        >
+          {links()}
+        </nav>
+      </header>
+
+      <main class="mx-auto flex w-full max-w-[960px] flex-1 flex-col gap-6 px-6 py-8">
+        {props.children}
+      </main>
     </div>
   );
 }
