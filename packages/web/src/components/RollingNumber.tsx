@@ -1,4 +1,5 @@
-import { createEffect, onCleanup } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createEffect, omit, onCleanup } from "solid-js";
 import {
   createRollingNumber,
   formatValue,
@@ -6,10 +7,30 @@ import {
   type RollingNumberOptions,
 } from "@kitlangton/rolling-number";
 
-export function RollingNumber(props: RollingNumberOptions & { class?: string }) {
+const OPTION_KEYS = [
+  "value",
+  "animated",
+  "duration",
+  "flipDuration",
+  "motionBlur",
+  "direction",
+  "pauseOffscreen",
+  "stagger",
+  "mode",
+  "locales",
+  "format",
+] as const;
+
+type RollingNumberProps = RollingNumberOptions &
+  Omit<JSX.HTMLAttributes<HTMLSpanElement>, "children" | "ref">;
+
+/** Solid 2 wrapper around the framework-agnostic rolling-number controller. */
+export function RollingNumber(props: RollingNumberProps) {
   let root!: HTMLSpanElement;
   let mount!: HTMLSpanElement;
   let controller: RollingNumberController | undefined;
+
+  const rest = omit(props, ...OPTION_KEYS, "class");
 
   createEffect(
     () => ({
@@ -37,12 +58,15 @@ export function RollingNumber(props: RollingNumberOptions & { class?: string }) 
 
   onCleanup(() => {
     controller?.destroy();
+    controller = undefined;
     delete root.dataset.rnHydrated;
   });
 
   return (
-    <span ref={root} class={["rn-solid", props.class]}>
-      <span class="rn-semantic">{formatValue(props.value, props)}</span>
+    <span {...rest} ref={root} class={["rn-solid", props.class]}>
+      <span class="rn-semantic">
+        {formatValue(props.value, { locales: props.locales, format: props.format })}
+      </span>
       <span ref={mount} class="rn-mount" aria-hidden="true" />
     </span>
   );
