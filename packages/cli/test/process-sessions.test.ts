@@ -245,4 +245,55 @@ describe("process sessions", () => {
     expect(body).toContain("All 32 process sessions are still running.");
     expect(body).toContain("Use list_sessions to find one to stop, then retry.");
   });
+
+  it("blocks sendInput when stdin matches blockedCommands", async () => {
+    const started = await startProcess({ command: "cat" }, ctx);
+    const sessionId = sessionIdOf(started);
+
+    const blocked = sendInput(
+      { sessionId, input: "reboot" },
+      { blockedCommands: ["\\b(shutdown|reboot|halt|poweroff)\\b"] }
+    );
+    expect(blocked.isError).toBe(true);
+    expect(text(blocked)).toContain("Blocked by local policy");
+
+    await stopProcess({ sessionId });
+  });
+
+  it("does not crash when sending input to a process that closed stdin", async () => {
+    const started = await startProcess({ command: "exec <&-; sleep 5" }, ctx);
+    const sessionId = sessionIdOf(started);
+
+    // Give the shell a moment to close stdin before writing.
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(() => sendInput({ sessionId, input: "hello" })).not.toThrow();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    await stopProcess({ sessionId });
+  });
+
+  it("keeps streaming new output via readProcess after exceeding 2 MB", async () => {
+    const started = await startProcess(
+      {
+        command:
+          "node -e \"process.stdout.write('a'.repeat(2200000) + '\\nAFTER-2MB-MARKER\\n');\"",
+      },
+      ctx
+    );
+    const sessionId = sessionIdOf(started);
+    const session = getProcessSession(sessionId)!;
+    await waitForSessionExit(session, 5000);
+    expect(session.truncated).toBe(true);
+
+    // Jump straight to the 2 MB mark and read the overflow tail.
+    let lastText = text(await readProcess({ sessionId, cursor: 2 * 1024 * 1024 }));
+    let combined = lastText;
+    let cursorMatch = /cursor=(\d+)/.exec(lastText);
+    while (lastText.includes("more output available") && cursorMatch) {
+      lastText = text(await readProcess({ sessionId, cursor: Number(cursorMatch[1]) }));
+      combined += "\n" + lastText;
+      cursorMatch = /cursor=(\d+)/.exec(lastText);
+    }
+    expect(combined).toContain("AFTER-2MB-MARKER");
+  });
 });

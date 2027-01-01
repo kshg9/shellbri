@@ -754,7 +754,7 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = sendInput(parsed.data);
+          result = sendInput(parsed.data, toolCtx);
           break;
         }
         case "stop_process": {

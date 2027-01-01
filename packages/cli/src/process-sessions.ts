@@ -18,8 +18,10 @@ import type { FsToolContext } from "./fs-tools.js";
 
 export const MAX_SESSIONS = 32;
 const MAX_OUTPUT_CHARS = 2 * 1024 * 1024;
+const MAX_TAIL_CHARS = 512 * 1024;
 const MAX_READ_CHARS = 64 * 1024;
 const SESSION_TTL_MS = 10 * 60 * 1000;
+const STALE_SPOOL_TTL_MS = 24 * 60 * 60 * 1000;
 const KILL_GRACE_MS = 2_000;
 const SPOOL_FLUSH_TIMEOUT_MS = 250;
 
@@ -29,6 +31,12 @@ export interface ProcessSession {
   cwd: string;
   child: ChildProcess;
   output: string;
+  /** Sliding tail buffer populated once `output` hits MAX_OUTPUT_CHARS. */
+  tail: string;
+  /** Global character offset corresponding to `tail[0]`. */
+  tailStart: number;
+  /** Total characters emitted across the lifetime of the session. */
+  totalChars: number;
   truncated: boolean;
   spoolPath: string;
   exitCode: number | null;
@@ -58,10 +66,35 @@ export class ProcessSessionLimitError extends Error {
 }
 
 const sessions = new Map<string, ProcessSession>();
+let sweptStaleSpools = false;
+
+function cleanupSpoolFile(spoolPath: string): void {
+  void fs.promises.unlink(spoolPath).catch(() => {});
+}
 
 function spoolDir(): string {
   const dir = path.join(os.tmpdir(), "shellbri-sessions");
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (!sweptStaleSpools) {
+    sweptStaleSpools = true;
+    const cutoff = Date.now() - STALE_SPOOL_TTL_MS;
+    void fs.promises
+      .readdir(dir)
+      .then((entries) =>
+        Promise.all(
+          entries
+            .filter((name) => name.endsWith(".log"))
+            .map(async (name) => {
+              const full = path.join(dir, name);
+              const stat = await fs.promises.stat(full).catch(() => null);
+              if (stat && stat.mtimeMs < cutoff) {
+                await fs.promises.unlink(full).catch(() => {});
+              }
+            })
+        )
+      )
+      .catch(() => {});
+  }
   return dir;
 }
 
@@ -69,6 +102,7 @@ function pruneSessions(now = Date.now()): void {
   for (const [id, session] of sessions) {
     if (!session.running && session.exitedAt !== null && now - session.exitedAt > SESSION_TTL_MS) {
       sessions.delete(id);
+      cleanupSpoolFile(session.spoolPath);
     }
   }
 }
@@ -86,13 +120,28 @@ function notifyExit(session: ProcessSession): void {
 
 function appendOutput(session: ProcessSession, chunk: Buffer | string): void {
   const text = typeof chunk === "string" ? chunk : chunk.toString("utf8");
+  let overflow = "";
   if (session.output.length < MAX_OUTPUT_CHARS) {
     const remaining = MAX_OUTPUT_CHARS - session.output.length;
     session.output += text.slice(0, remaining);
-    if (text.length > remaining) session.truncated = true;
+    if (text.length > remaining) {
+      session.truncated = true;
+      session.tailStart = MAX_OUTPUT_CHARS;
+      overflow = text.slice(remaining);
+    }
   } else {
     session.truncated = true;
+    overflow = text;
   }
+  if (overflow.length > 0) {
+    session.tail += overflow;
+    if (session.tail.length > MAX_TAIL_CHARS) {
+      const drop = session.tail.length - MAX_TAIL_CHARS;
+      session.tail = session.tail.slice(drop);
+      session.tailStart += drop;
+    }
+  }
+  session.totalChars += text.length;
   try {
     session.pendingSpoolWrites++;
     session.spool.write(text, () => {
@@ -167,8 +216,10 @@ export function startProcessSession(command: string, cwd: string): ProcessSessio
         oldest = session;
       }
     }
-    if (oldest) sessions.delete(oldest.id);
-    else throw new ProcessSessionLimitError();
+    if (oldest) {
+      sessions.delete(oldest.id);
+      cleanupSpoolFile(oldest.spoolPath);
+    } else throw new ProcessSessionLimitError();
   }
 
   const id = crypto.randomUUID();
@@ -193,6 +244,9 @@ export function startProcessSession(command: string, cwd: string): ProcessSessio
     cwd,
     child,
     output: "",
+    tail: "",
+    tailStart: MAX_OUTPUT_CHARS,
+    totalChars: 0,
     truncated: false,
     spoolPath,
     exitCode: null,
@@ -211,6 +265,9 @@ export function startProcessSession(command: string, cwd: string): ProcessSessio
   };
   sessions.set(id, session);
 
+  child.stdin?.on("error", () => {
+    // Ignore EPIPE / closed-stdin errors so writing to a child that closed stdin cannot crash the daemon.
+  });
   child.stdout?.on("data", (chunk: Buffer | string) => appendOutput(session, chunk));
   child.stderr?.on("data", (chunk: Buffer | string) => appendOutput(session, chunk));
   child.once("error", (error) => {
@@ -317,7 +374,7 @@ export function waitForSessionExit(session: ProcessSession, timeoutMs: number): 
 }
 
 function waitForOutput(session: ProcessSession, cursor: number, waitMs: number): Promise<void> {
-  if (!session.running || session.output.length > cursor || waitMs <= 0) return Promise.resolve();
+  if (!session.running || session.totalChars > cursor || waitMs <= 0) return Promise.resolve();
   return new Promise((resolve) => {
     let done = false;
     const finish = (): void => {
@@ -391,13 +448,28 @@ export async function readProcess(
       "Start a new process with start_process or exec."
     );
   }
-  const cursor = Math.max(0, Math.min(args.cursor ?? 0, session.output.length));
+  let cursor = Math.max(0, Math.min(args.cursor ?? 0, session.totalChars));
   await waitForOutput(session, cursor, args.waitMs ?? 0);
 
-  const end = Math.min(session.output.length, cursor + MAX_READ_CHARS);
-  const chunk = session.output.slice(cursor, end);
-  const hasMore = end < session.output.length;
+  let chunk = "";
+  let end = cursor;
   const notes: string[] = [];
+
+  if (cursor < session.output.length) {
+    end = Math.min(session.output.length, cursor + MAX_READ_CHARS);
+    chunk = session.output.slice(cursor, end);
+  } else if (session.truncated && session.tail.length > 0) {
+    if (cursor < session.tailStart) {
+      notes.push(`[skipped ${session.tailStart - cursor} chars; full log: ${session.spoolPath}]`);
+      cursor = session.tailStart;
+    }
+    const relStart = cursor - session.tailStart;
+    const relEnd = Math.min(session.tail.length, relStart + MAX_READ_CHARS);
+    chunk = session.tail.slice(relStart, relEnd);
+    end = session.tailStart + relEnd;
+  }
+
+  const hasMore = end < session.totalChars;
   if (hasMore) notes.push(`[more output available; call read_process with cursor=${end}]`);
   if (session.truncated) notes.push(`[output buffer truncated; full log: ${session.spoolPath}]`);
   if (chunk.length === 0 && session.running) notes.push("[no new output yet]");
@@ -410,7 +482,17 @@ export async function readProcess(
 }
 
 /** Writes text to a running process session's stdin. */
-export function sendInput(args: z.infer<typeof sendInputSchema>): DeviceToolResult {
+export function sendInput(
+  args: z.infer<typeof sendInputSchema>,
+  ctx?: Pick<FsToolContext, "blockedCommands">
+): DeviceToolResult {
+  const blocked = checkCommand(ctx?.blockedCommands ?? [], args.input);
+  if (blocked !== null) {
+    return errorResult(
+      `Blocked by local policy: ${blocked}.`,
+      "Adjust SHELLBRI_BLOCKED_COMMANDS if this is intentional."
+    );
+  }
   const session = getProcessSession(args.sessionId);
   if (!session) {
     return errorResult(`Unknown or expired process session: ${args.sessionId}`);
@@ -418,8 +500,8 @@ export function sendInput(args: z.infer<typeof sendInputSchema>): DeviceToolResu
   if (!session.running) {
     return errorResult(`Process session ${session.id} has already exited (${statusLine(session)}).`);
   }
-  if (!session.child.stdin) {
-    return errorResult(`Process session ${session.id} has no stdin.`);
+  if (!session.child.stdin || session.child.stdin.destroyed || session.child.stdin.writableEnded) {
+    return errorResult(`Process session ${session.id} stdin is closed.`);
   }
   let input = args.input;
   if ((args.newline ?? true) && !input.endsWith("\n")) input += "\n";
