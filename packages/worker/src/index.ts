@@ -111,13 +111,14 @@ async function resolveOnlineDevice(
       return { ok: false, message: `No device named "${requested}" was found.${names}` };
     }
     if (matches.length > 1) {
-      const onlineMatch = matches.find((device) => onlineIds.has(device.id));
-      if (onlineMatch) return { ok: true, device: onlineMatch };
+      const onlineMatches = matches.filter((device) => onlineIds.has(device.id));
+      if (onlineMatches.length === 1) return { ok: true, device: onlineMatches[0]! };
+      const list = onlineMatches.length > 1 ? onlineMatches : matches;
       return {
         ok: false,
         message:
-          `Multiple devices are named "${requested}". Pass a device id instead: ` +
-          matches.map((d) => `${d.name} (${d.id})`).join(", ") + ".",
+          `Multiple ${onlineMatches.length > 1 ? "online " : ""}devices are named "${requested}". Pass a device id instead: ` +
+          list.map((d) => `${d.name} (${d.id})`).join(", ") + ".",
       };
     }
     const device = matches[0]!;
@@ -520,7 +521,7 @@ export function createServer({
         "Write text to the stdin of a running process session (for REPLs and interactive tools). " +
         "Appends a newline by default.",
       inputSchema: sendInputInputSchema,
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
     (input, ctx) => withDevice(user, input.device, async (target, signal) =>
       forward(target, "send_input", {

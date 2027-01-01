@@ -668,4 +668,24 @@ describe("device WebSocket transport", () => {
       expect(result.ok ? "" : result.error).toContain("Device disconnected");
     }
   });
+
+  it("refuses to silently pick between two online devices with the same name", async () => {
+    const user = await createUser("dup-user");
+    const first = await connectDevice(user, "cred-dup-1");
+    const second = await connectDevice(user, "cred-dup-2");
+
+    mcpClient = await connectMcpClient(user);
+    const ambiguous = await mcpClient.callTool({
+      name: "exec",
+      arguments: { command: "echo hi", device: "workstation" },
+    });
+    expect(ambiguous.isError).toBe(true);
+    const msg = ambiguous.content.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+    expect(msg).toContain('Multiple online devices are named "workstation"');
+    expect(msg).toContain(first.deviceId);
+    expect(msg).toContain(second.deviceId);
+
+    await first.socket.close(1000, "done");
+    await second.socket.close(1000, "done");
+  });
 });
