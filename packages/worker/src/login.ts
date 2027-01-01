@@ -27,7 +27,15 @@ interface ConsoleLoginRecord {
 export function safeNextPath(next: string | null): string {
   if (!next || next.length > 2000) return "/console";
   if (!next.startsWith("/") || next.startsWith("//") || next.includes("\\")) return "/console";
-  return next;
+  if (/[\u0000-\u001f\u007f]/.test(next)) return "/console";
+  try {
+    const base = "https://shellbri.invalid";
+    const parsed = new URL(next, base);
+    if (parsed.origin !== base || parsed.pathname.startsWith("//")) return "/console";
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/console";
+  }
 }
 
 /** GET /login/:provider: start a console session login (separate from MCP consent). */

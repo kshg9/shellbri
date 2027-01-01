@@ -1,6 +1,7 @@
 import { env, SELF } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { randomToken, sha256Base64Url, sha256Hex } from "../src/crypto";
+import { safeNextPath } from "../src/login";
 
 const BASE = "http://localhost:8787";
 const REDIRECT_URI = "http://localhost:9999/callback";
@@ -401,5 +402,31 @@ describe("human sign-in and MCP authorization", () => {
     expect(redirect.searchParams.get("error")).toBe("access_denied");
     expect(redirect.searchParams.get("state")).toBe(CLIENT_STATE);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("safeNextPath", () => {
+  it("allows same-origin paths with query and hash", () => {
+    expect(safeNextPath("/console")).toBe("/console");
+    expect(safeNextPath("/authorize?client_id=abc&state=1#top")).toBe(
+      "/authorize?client_id=abc&state=1#top"
+    );
+  });
+
+  it("rejects javascript:, protocol-relative, backslash, and control-char redirects", () => {
+    expect(safeNextPath(null)).toBe("/console");
+    expect(safeNextPath("javascript:alert(document.domain)")).toBe("/console");
+    expect(safeNextPath("https://evil.com/phish")).toBe("/console");
+    expect(safeNextPath("//evil.com")).toBe("/console");
+    expect(safeNextPath("/\\evil.com")).toBe("/console");
+    expect(safeNextPath("/\t/evil.com")).toBe("/console");
+    expect(safeNextPath("/\n/evil.com")).toBe("/console");
+    expect(safeNextPath("/\x7f/evil.com")).toBe("/console");
+  });
+
+  it("rejects paths that only become protocol-relative after normalisation", () => {
+    for (const next of ["/..//evil.com", "/.//evil.com", "/%2e%2e//evil.com", "/a/..//evil.com"]) {
+      expect(safeNextPath(next)).toBe("/console");
+    }
   });
 });

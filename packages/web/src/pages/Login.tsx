@@ -5,9 +5,22 @@ import { ButtonLink } from "../components/Button";
 import Icon from "../components/Icon";
 import StatusBanner from "../components/StatusBanner";
 
+function safeNextPath(raw: string | null): string {
+  if (!raw || raw.length > 2000) return "/console";
+  if (!raw.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) return "/console";
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return "/console";
+  try {
+    const parsed = new URL(raw, window.location.origin);
+    if (parsed.origin !== window.location.origin || parsed.pathname.startsWith("//")) return "/console";
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/console";
+  }
+}
+
 export default function Login(props: { session: SessionInfo | null }) {
   const params = new URLSearchParams(window.location.search);
-  const next = params.get("next") ?? "/console";
+  const next = safeNextPath(params.get("next"));
   const invite = params.get("invite")?.trim() || null;
   const error = params.get("error");
   const providers = () => props.session?.providers ?? [];
