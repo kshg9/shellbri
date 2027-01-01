@@ -91,6 +91,15 @@ function statExists(target: string): { exists: boolean; isDirectory: boolean } {
   }
 }
 
+function lstatExists(target: string): { exists: boolean; isSymbolicLink: boolean } {
+  try {
+    const stat = fs.lstatSync(target);
+    return { exists: true, isSymbolicLink: stat.isSymbolicLink() };
+  } catch {
+    return { exists: false, isSymbolicLink: false };
+  }
+}
+
 function withinRoot(root: string, target: string): boolean {
   const relative = path.relative(root, target);
   return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
@@ -156,17 +165,21 @@ function resolveWritable(
 
   const missing: string[] = [];
   let probe = candidate;
-  while (!statExists(probe).exists) {
+  while (!lstatExists(probe).exists) {
     const parent = path.dirname(probe);
     if (parent === probe) break;
     missing.unshift(path.basename(probe));
     probe = parent;
   }
 
+  const probeInfo = lstatExists(probe);
   let realBase: string;
   try {
     realBase = fs.realpathSync(probe);
   } catch {
+    if (probeInfo.isSymbolicLink) {
+      return { ok: false, message: `Refusing to write through a dangling symlink: ${candidate}` };
+    }
     return { ok: false, message: `Path does not exist: ${candidate}` };
   }
   const inside = roots.some((root) => withinRoot(root, realBase));
@@ -181,6 +194,9 @@ function resolveWritable(
   }
 
   const real = path.join(realBase, ...missing);
+  if ((ctx.blockedPaths ?? []).some((blocked) => withinRoot(blocked, real))) {
+    return { ok: false, message: `Path is blocked by local policy: ${real}` };
+  }
   const basename = path.basename(real).toLowerCase();
   if (basename === "device.json") {
     return { ok: false, message: `Refusing to touch the daemon credential file: ${real}` };
@@ -271,8 +287,11 @@ function sniffAttachmentMime(bytes: Buffer): string | undefined {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
     return "image/jpeg";
   }
-  if (bytes.length >= 3 && bytes.subarray(0, 3).toString("latin1") === "GIF") {
-    return "image/gif";
+  if (bytes.length >= 6) {
+    const gifHeader = bytes.subarray(0, 6).toString("latin1");
+    if (gifHeader === "GIF87a" || gifHeader === "GIF89a") {
+      return "image/gif";
+    }
   }
   if (
     bytes.length >= 12 &&
@@ -289,7 +308,7 @@ function sniffAttachmentMime(bytes: Buffer): string | undefined {
 
 function attachmentMime(filePath: string, bytes: Buffer): string | undefined {
   const extension = path.extname(filePath).toLowerCase();
-  return MIME_BY_EXTENSION[extension] ?? sniffAttachmentMime(bytes);
+  return sniffAttachmentMime(bytes) ?? MIME_BY_EXTENSION[extension];
 }
 
 // Native MCP image blocks work best for raster formats LLM vision APIs accept;
@@ -453,7 +472,17 @@ export async function writeFile(
 
     if (args.append) {
       try {
-        await fs.promises.appendFile(resolved.path, args.content, { mode });
+        const flags =
+          fs.constants.O_WRONLY |
+          fs.constants.O_CREAT |
+          fs.constants.O_APPEND |
+          (fs.constants.O_NOFOLLOW ?? 0);
+        const handle = await fs.promises.open(resolved.path, flags, mode);
+        try {
+          await handle.writeFile(args.content, "utf8");
+        } finally {
+          await handle.close();
+        }
       } catch (error) {
         return errorResult(`Could not append to file: ${errorMessage(error)}`);
       }

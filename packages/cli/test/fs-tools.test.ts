@@ -272,4 +272,69 @@ describe("fs tools", () => {
     expect(lines).toContain("line-0");
     expect(lines).toContain("line-19");
   });
+
+  it("refuses to write or append through a dangling symlink escaping the workspace", async () => {
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "shellbri-outside-"));
+    tempDirs.push(outsideDir);
+    const outsideTarget = path.join(outsideDir, "escaped.txt");
+    fs.symlinkSync(outsideTarget, path.join(root, "dangling.txt"));
+
+    const appended = await writeFile(
+      { path: "dangling.txt", content: "pwned\n", append: true },
+      ctx
+    );
+    expect(appended.isError).toBe(true);
+    expect(text(appended)).toContain("dangling symlink");
+    expect(fs.existsSync(outsideTarget)).toBe(false);
+
+    const overwritten = await writeFile({ path: "dangling.txt", content: "pwned\n" }, ctx);
+    expect(overwritten.isError).toBe(true);
+    expect(fs.existsSync(outsideTarget)).toBe(false);
+  });
+
+  it("blocks writes into a not-yet-existing blocked directory", async () => {
+    const blockedAws = path.join(root, ".aws");
+    const restrictedCtx: FsToolContext = {
+      workspaceRoots: [root],
+      blockedPaths: [blockedAws],
+    };
+
+    const result = await writeFile(
+      { path: ".aws/credentials", content: "secret\n" },
+      restrictedCtx
+    );
+    expect(result.isError).toBe(true);
+    expect(text(result)).toContain("blocked by local policy");
+    expect(fs.existsSync(blockedAws)).toBe(false);
+  });
+
+  it("prefers magic-byte sniffing over a mismatched image extension in attachFile", async () => {
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    fs.writeFileSync(path.join(root, "misnamed.png"), jpegBytes);
+
+    const result = await attachFile({ path: "misnamed.png" }, ctx);
+    expect(result.isError).not.toBe(true);
+    expect(result.content[1]).toMatchObject({
+      type: "image",
+      mimeType: "image/jpeg",
+      data: jpegBytes.toString("base64"),
+    });
+  });
+
+  it("requires full GIF87a/GIF89a headers so text starting with GIF is not misclassified", async () => {
+    fs.writeFileSync(path.join(root, "notes.txt"), "GIFT ideas\n");
+    const textResult = await attachFile({ path: "notes.txt" }, ctx);
+    expect(textResult.isError).not.toBe(true);
+    expect(textResult.content).toEqual([{ type: "text", text: "GIFT ideas\n" }]);
+
+    const gifBytes = Buffer.from("GIF89a\x01\x00\x01\x00", "latin1");
+    fs.writeFileSync(path.join(root, "anim.bin"), gifBytes);
+    const gifResult = await attachFile({ path: "anim.bin" }, ctx);
+    expect(gifResult.isError).not.toBe(true);
+    expect(gifResult.content[1]).toMatchObject({
+      type: "image",
+      mimeType: "image/gif",
+      data: gifBytes.toString("base64"),
+    });
+  });
 });

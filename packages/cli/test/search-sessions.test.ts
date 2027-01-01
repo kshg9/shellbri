@@ -98,6 +98,33 @@ describe("session-based find", () => {
     expect(result.isError).toBe(true);
     expect(text(result)).toContain("inside a workspace root");
   });
+
+  it("does not treat dash-prefixed glob patterns as fd options", async () => {
+    fs.writeFileSync(path.join(root, "-dash-file.txt"), "ok");
+    const result = await startFind({ pattern: "-dash-*.txt" }, ctx);
+    expect(result.isError).not.toBe(true);
+    expect(text(result)).toContain("-dash-file.txt");
+
+    const injected = await startFind({ pattern: "--exec=echo*" }, ctx);
+    expect(injected.isError).not.toBe(true);
+    expect(text(injected)).toBe("No matches found");
+  });
+
+  it("skips blocked subdirectories nested inside the search root", async () => {
+    const blockedDir = path.join(root, ".ssh");
+    fs.mkdirSync(blockedDir);
+    fs.writeFileSync(path.join(blockedDir, "id_rsa"), "PRIVATE KEY\n");
+    fs.writeFileSync(path.join(root, "public.txt"), "ok\n");
+
+    const restrictedCtx: FsToolContext = {
+      workspaceRoots: [root],
+      blockedPaths: [blockedDir],
+    };
+    const found = await startFind({ pattern: "*" }, restrictedCtx);
+    expect(found.isError).not.toBe(true);
+    expect(text(found)).toContain("public.txt");
+    expect(text(found)).not.toContain("id_rsa");
+  });
 });
 
 describe("session-based grep", () => {
@@ -139,5 +166,21 @@ describe("session-based grep", () => {
     const second = getMoreResults(sessionId, 10);
     expect(text(second)).toContain("match line 101");
     expect(text(second)).not.toContain("more results");
+  });
+
+  it("skips blocked subdirectories nested inside the grep root", async () => {
+    const blockedDir = path.join(root, ".ssh");
+    fs.mkdirSync(blockedDir);
+    fs.writeFileSync(path.join(blockedDir, "id_rsa"), "SECRET_TOKEN_123\n");
+    fs.writeFileSync(path.join(root, "visible.txt"), "SECRET_TOKEN_123\n");
+
+    const restrictedCtx: FsToolContext = {
+      workspaceRoots: [root],
+      blockedPaths: [blockedDir],
+    };
+    const result = await startGrep({ pattern: "SECRET_TOKEN_123", glob: "*" }, restrictedCtx);
+    expect(result.isError).not.toBe(true);
+    expect(text(result)).toContain("visible.txt");
+    expect(text(result)).not.toContain("id_rsa");
   });
 });

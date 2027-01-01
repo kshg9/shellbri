@@ -165,6 +165,25 @@ function resolveRoot(
   return { ok: true, root: real };
 }
 
+/** Blocked directories nested inside root, expressed as POSIX relative paths. */
+function blockedRelativeExcludes(root: string, blockedPaths?: string[]): string[] {
+  const excludes: string[] = [];
+  for (const blocked of blockedPaths ?? []) {
+    const relative = path.relative(root, blocked);
+    if (relative !== "" && !relative.startsWith("..") && !path.isAbsolute(relative)) {
+      excludes.push(relative.split(path.sep).join("/"));
+    }
+  }
+  return excludes;
+}
+
+function isWithinBlocked(target: string, blockedPaths?: string[]): boolean {
+  return (blockedPaths ?? []).some((blocked) => {
+    const relative = path.relative(blocked, target);
+    return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));
+  });
+}
+
 /** Build one page, truncating its joined lines to the shared byte budget. */
 function renderPage(text: string): string {
   const truncated = truncateHead(text, { maxBytes: DEFAULT_MAX_BYTES });
@@ -230,12 +249,15 @@ export async function startFind(
     "--max-results",
     String(limit + 1),
   ];
+  for (const exclude of blockedRelativeExcludes(root, ctx.blockedPaths)) {
+    childArgs.push("--exclude", exclude);
+  }
   if (isPathPattern) {
     // fd's --full-path matches absolute paths, so anchor the pattern at root.
     const escapedRoot = root.replace(/[\\*?[\]{}]/g, "\\$&").replace(/\/+$/, "");
-    childArgs.push("--full-path", "--glob", `${escapedRoot}/${glob}`);
+    childArgs.push("--full-path", "--glob", "--", `${escapedRoot}/${glob}`);
   } else {
-    childArgs.push("--glob", glob);
+    childArgs.push("--glob", "--", glob);
   }
   childArgs.push(root);
 
@@ -258,7 +280,7 @@ export async function startFind(
   const lines = result.stdout
     .split("\n")
     .map((line) => line.trimEnd())
-    .filter((line) => line.length > 0)
+    .filter((line) => line.length > 0 && !isWithinBlocked(line, ctx.blockedPaths))
     .map((line) => path.relative(root, line).split(path.sep).join("/"))
     .slice(0, limit);
   return pageResult("find", lines, `find: ${args.pattern} (under ${root})`, DEFAULT_PAGE_SIZE);
@@ -274,7 +296,7 @@ interface RgJsonLine {
 }
 
 /** Parse rg --json match/context events into "rel:line: text" lines. */
-function parseRgEvents(stdout: string, root: string): string[] {
+function parseRgEvents(stdout: string, root: string, blockedPaths?: string[]): string[] {
   const lines: string[] = [];
   for (const raw of stdout.split("\n")) {
     if (raw.trim().length === 0) continue;
@@ -289,6 +311,7 @@ function parseRgEvents(stdout: string, root: string): string[] {
     const lineNumber = event.data?.line_number;
     const text = event.data?.lines?.text;
     if (filePath === undefined || lineNumber === undefined || text === undefined) continue;
+    if (isWithinBlocked(filePath, blockedPaths)) continue;
     const relative = path.relative(root, filePath).split(path.sep).join("/");
     const clean = text.replace(/\r?\n?$/, "");
     lines.push(
@@ -332,6 +355,9 @@ export async function startGrep(
   if (args.ignoreCase) childArgs.push("--ignore-case");
   if (args.literal) childArgs.push("--fixed-strings");
   if (args.glob) childArgs.push("--glob", args.glob.replace(/^(!?)(?:\.\/)+/, "$1"));
+  for (const exclude of blockedRelativeExcludes(root, ctx.blockedPaths)) {
+    childArgs.push("--glob", `!${exclude}`, "--glob", `!${exclude}/**`);
+  }
   const context = args.context ?? 3;
   if (context > 0) childArgs.push("--context", String(context));
   childArgs.push("--", args.pattern, root);
@@ -352,7 +378,7 @@ export async function startGrep(
     );
   }
 
-  const lines = parseRgEvents(result.stdout, root);
+  const lines = parseRgEvents(result.stdout, root, ctx.blockedPaths);
   return pageResult("grep", lines, `grep: ${args.pattern} (under ${root})`, DEFAULT_PAGE_SIZE);
 }
 
