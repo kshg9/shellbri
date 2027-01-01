@@ -74,8 +74,22 @@ function isUniqueConstraint(error: unknown): boolean {
   return error instanceof Error && /UNIQUE constraint failed/i.test(error.message);
 }
 
+async function allowDeviceStart(request: Request, env: Env): Promise<boolean> {
+  if (!env.DEVICE_START_LIMITER) return true;
+  const ip = request.headers.get("CF-Connecting-IP") ?? "unknown";
+  const { success } = await env.DEVICE_START_LIMITER.limit({ key: `device-start:${ip}` });
+  return success;
+}
+
 /** POST /device/start: create a pending pairing and return the CLI's secrets. */
 export async function startDevice(request: Request, env: Env): Promise<Response> {
+  if (!(await allowDeviceStart(request, env))) {
+    return apiError(
+      "too_many_requests",
+      "Too many device pairing attempts. Wait a few minutes and try again.",
+      429
+    );
+  }
   const body = await readJsonObject(request);
   if (!body) return apiError("invalid_request", "Expected a JSON body.");
   if (body.client_id !== CLI_CLIENT_ID) {
@@ -112,6 +126,9 @@ export async function startDevice(request: Request, env: Env): Promise<Response>
   const now = new Date();
   const createdAt = now.toISOString();
   const expiresAt = new Date(now.getTime() + PAIRING_TTL_SECONDS * 1000).toISOString();
+
+  // Prune expired abandoned pairing rows so uncompleted pairings cannot fill D1.
+  await env.DB.prepare("DELETE FROM pairing_codes WHERE expires_at <= ?").bind(createdAt).run();
 
   let formattedCode = "";
   for (let attempt = 0; attempt < 5 && !formattedCode; attempt++) {

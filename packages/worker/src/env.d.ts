@@ -4,6 +4,7 @@ interface __BaseEnv_Env {
 	OAUTH_KV: KVNamespace;
 	DB: D1Database;
 	ASSETS: Fetcher;
+	DEVICE_START_LIMITER: RateLimit;
 	MCP_RESOURCE: "http://localhost:8787/mcp";
 	GITHUB_CLIENT_ID: string;
 	GITHUB_CLIENT_SECRET: string;

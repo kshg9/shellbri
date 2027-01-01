@@ -416,4 +416,49 @@ describe("device pairing and console", () => {
     const devicesResponse = await request(jar, "/api/devices");
     expect(devicesResponse.status).toBe(200);
   });
+
+  it("prunes expired pairing rows and rate-limits /device/start per IP", async () => {
+    const stale = await startPairing("stale-box");
+    await env.DB.prepare("UPDATE pairing_codes SET expires_at = ? WHERE code_hash = ?")
+      .bind(new Date(Date.now() - 5000).toISOString(), await sha256Hex(stale.code.replace("-", "")))
+      .run();
+
+    // Starting a new pairing prunes the expired row.
+    await startPairing("fresh-box");
+    const count = await env.DB.prepare("SELECT COUNT(*) AS count FROM pairing_codes").first<{
+      count: number;
+    }>();
+    expect(count).toEqual({ count: 1 });
+
+    // Exceeding the per-IP rate limit (10 per 60s) returns 429.
+    const challenge = await sha256Base64Url(randomToken(32));
+    const ip = "203.0.113.42";
+    for (let i = 0; i < 10; i++) {
+      const res = await SELF.fetch(`${BASE}/device/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
+        body: JSON.stringify({
+          client_id: "shellbri-cli",
+          name: `box-${i}`,
+          platform: "linux-x64",
+          protocolVersion: 1,
+          code_challenge: challenge,
+        }),
+      });
+      expect(res.status).toBe(200);
+    }
+    const blocked = await SELF.fetch(`${BASE}/device/start`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "CF-Connecting-IP": ip },
+      body: JSON.stringify({
+        client_id: "shellbri-cli",
+        name: "box-over-limit",
+        platform: "linux-x64",
+        protocolVersion: 1,
+        code_challenge: challenge,
+      }),
+    });
+    expect(blocked.status).toBe(429);
+    expect(await blocked.json()).toMatchObject({ error: "too_many_requests" });
+  });
 });

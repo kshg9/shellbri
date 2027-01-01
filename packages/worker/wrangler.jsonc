@@ -27,6 +27,16 @@
 			"id": "5c030c7597e84536839bf738d27d133e"
 		}
 	],
+	"ratelimits": [
+		{
+			"name": "DEVICE_START_LIMITER",
+			"namespace_id": "1001",
+			"simple": {
+				"limit": 10,
+				"period": 60
+			}
+		}
+	],
 	"d1_databases": [
 		{
 			"binding": "DB",
