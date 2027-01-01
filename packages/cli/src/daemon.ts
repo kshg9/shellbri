@@ -233,6 +233,8 @@ export class DeviceDaemon {
   private readonly callSessions = new Map<string, string>();
   private sleepTimer: NodeJS.Timeout | null = null;
   private sleepResolve: (() => void) | null = null;
+  private keepaliveInterval: NodeJS.Timeout | null = null;
+  private keepaliveTimeout: NodeJS.Timeout | null = null;
   private lastWsStatus: WsStatus | null = null;
 
   private readonly log: (line: string) => void;
@@ -391,6 +393,7 @@ export class DeviceDaemon {
       const settle = (outcome: { fatal: boolean; message: string }): void => {
         if (settled) return;
         settled = true;
+        this.stopKeepalive();
         if (this.socket === ws) this.socket = null;
         this.abortPending(outcome.fatal ? outcome.message : "Device disconnected.");
         resolve(outcome);
@@ -460,8 +463,55 @@ export class DeviceDaemon {
     });
   }
 
+  private startKeepalive(ws: WebSocket): void {
+    this.stopKeepalive();
+    this.keepaliveInterval = setInterval(() => {
+      if (this.socket !== ws || ws.readyState !== WebSocket.OPEN) {
+        this.stopKeepalive();
+        return;
+      }
+      if (this.keepaliveTimeout !== null) return;
+      try {
+        // Plain "ping" text frame is answered by Cloudflare's hibernation auto-response
+        // without waking the Durable Object.
+        ws.send("ping");
+      } catch {
+        this.stopKeepalive();
+        ws.terminate();
+        return;
+      }
+      this.keepaliveTimeout = setTimeout(() => {
+        this.keepaliveTimeout = null;
+        if (this.socket === ws) {
+          this.debug("keepalive pong timed out; terminating socket");
+          ws.terminate();
+        }
+      }, 10_000);
+      this.keepaliveTimeout.unref?.();
+    }, 30_000);
+    this.keepaliveInterval.unref?.();
+  }
+
+  private stopKeepalive(): void {
+    if (this.keepaliveInterval !== null) {
+      clearInterval(this.keepaliveInterval);
+      this.keepaliveInterval = null;
+    }
+    if (this.keepaliveTimeout !== null) {
+      clearTimeout(this.keepaliveTimeout);
+      this.keepaliveTimeout = null;
+    }
+  }
+
   private onMessage(ws: WebSocket, text: string): void {
     if (ws !== this.socket) return;
+    if (text === "pong") {
+      if (this.keepaliveTimeout !== null) {
+        clearTimeout(this.keepaliveTimeout);
+        this.keepaliveTimeout = null;
+      }
+      return;
+    }
     let json: unknown;
     try {
       json = JSON.parse(text);
@@ -479,6 +529,7 @@ export class DeviceDaemon {
       case "welcome":
         this.reconnectAttempt = 0;
         this.setWsStatus("online");
+        this.startKeepalive(ws);
         if (this.connectedOnce) {
           this.log(`Reconnected to ${this.config.origin} as "${this.config.name}".`);
         } else {

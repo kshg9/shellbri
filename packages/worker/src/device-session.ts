@@ -12,14 +12,18 @@ import {
   type ServerToDeviceMessage,
 } from "@shellbri/protocol";
 
-const HEARTBEAT_INTERVAL_MS = 25_000;
-const HEARTBEAT_TIMEOUT_MS = 10_000;
+const HEARTBEAT_STALE_MS = 75_000;
 const MAX_ACTIVE_CALLS = 32;
 const MAX_QUEUED_CALLS = 64;
 const MAX_QUEUE_WAIT_MS = 15_000;
 const CALL_TIMEOUT_GRACE_MS = 5_000;
 const MAX_CANCELLED_TOMBSTONES = 256;
 const CANCELLED_TOMBSTONE_TTL_MS = 60_000;
+
+interface SocketAttachment {
+  deviceId: string;
+  device: HelloMessage | null;
+}
 
 export interface ConnectedDeviceInfo {
   name: string;
@@ -91,15 +95,22 @@ export class DeviceSession extends DurableObject<Env> {
   private readonly pending = new Map<string, CallEntry>();
   private readonly queue: CallEntry[] = [];
   private readonly cancelled = new Map<string, CancelledTombstone>();
-  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
-  private pongTimer: ReturnType<typeof setTimeout> | null = null;
-  private pingId: string | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    // Let Cloudflare's edge answer daemon keepalive pings without waking the DO.
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    const sockets = this.ctx.getWebSockets();
+    if (sockets.length > 0) {
+      const live = sockets[sockets.length - 1]!;
+      const attachment = live.deserializeAttachment() as SocketAttachment | null;
+      this.socket = live;
+      this.deviceId = attachment?.deviceId ?? null;
+      this.device = attachment?.device ?? null;
+    }
   }
 
-  /** Upgrade a device WebSocket. Only reachable after Worker-side auth. */
+  /** Upgrade a device WebSocket using the Hibernation API. Only reachable after Worker-side auth. */
   override async fetch(request: Request): Promise<Response> {
     const upgrade = request.headers.get("Upgrade");
     if (request.method !== "GET" || !upgrade || upgrade.toLowerCase() !== "websocket") {
@@ -120,24 +131,38 @@ export class DeviceSession extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const client = pair[0];
     const server = pair[1];
-    server.accept();
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ deviceId, device: null } satisfies SocketAttachment);
     this.socket = server;
-
-    server.addEventListener("message", (event) => {
-      void this.onMessage(server, decodeMessage(event.data));
-    });
-    server.addEventListener("close", (event) => {
-      this.onClose(server, event.reason);
-    });
-    server.addEventListener("error", () => {
-      this.onClose(server, "socket error");
-    });
 
     return new Response(null, { status: 101, webSocket: client });
   }
 
+  override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    await this.onMessage(ws, decodeMessage(message));
+  }
+
+  override async webSocketClose(
+    ws: WebSocket,
+    code: number,
+    reason: string,
+    _wasClean: boolean
+  ): Promise<void> {
+    try {
+      ws.close(code, reason);
+    } catch {
+      // Ignore invalid close codes or already-closed sockets.
+    }
+    this.onClose(ws, reason);
+  }
+
+  override async webSocketError(ws: WebSocket, _error: unknown): Promise<void> {
+    this.onClose(ws, "socket error");
+  }
+
   /** Live connection state, used by the console and the MCP tools. */
   async status(): Promise<DeviceStatus> {
+    this.pruneStaleSocket();
     const online = this.socket !== null && this.device !== null;
     const stored = await this.ctx.storage.get<string>("lastSeenAt");
     return {
@@ -161,6 +186,7 @@ export class DeviceSession extends DurableObject<Env> {
     timeoutMs: number,
     requestedId?: string
   ): Promise<CallToolResult> {
+    this.pruneStaleSocket();
     if (!this.socket || !this.device) {
       return { ok: false, error: "Device is offline. Start the daemon on it, then try again." };
     }
@@ -349,6 +375,10 @@ export class DeviceSession extends DurableObject<Env> {
           return;
         }
         this.device = message;
+        socket.serializeAttachment({
+          deviceId: this.deviceId ?? message.deviceId,
+          device: message,
+        } satisfies SocketAttachment);
         const now = new Date().toISOString();
         this.lastSeenAt = now;
         void this.recordSeen(now).catch(() => {});
@@ -357,17 +387,9 @@ export class DeviceSession extends DurableObject<Env> {
           protocolVersion: PROTOCOL_VERSION,
           serverTime: now,
         });
-        this.startHeartbeat();
         return;
       }
       case "pong":
-        if (this.pingId !== null && message.id === this.pingId) {
-          this.pingId = null;
-          if (this.pongTimer !== null) {
-            clearTimeout(this.pongTimer);
-            this.pongTimer = null;
-          }
-        }
         return;
       case "result":
         this.onResult(message);
@@ -388,11 +410,25 @@ export class DeviceSession extends DurableObject<Env> {
     this.pumpQueue();
   }
 
+  private pruneStaleSocket(): void {
+    if (!this.socket) return;
+    const lastPing = this.ctx.getWebSocketAutoResponseTimestamp(this.socket);
+    // Leave sockets with no auto-response timestamp alone so older daemons
+    // that do not send client pings continue to work.
+    if (lastPing === null) return;
+    if (Date.now() - lastPing.getTime() > HEARTBEAT_STALE_MS) {
+      this.closeSocket(
+        CLOSE_HEARTBEAT_TIMEOUT,
+        "Heartbeat timeout",
+        "Device heartbeat timed out."
+      );
+    }
+  }
+
   private onClose(socket: WebSocket, reason: string): void {
     if (socket !== this.socket) return;
     this.socket = null;
     this.device = null;
-    this.stopHeartbeat();
     const now = new Date().toISOString();
     this.lastSeenAt = now;
     void this.recordSeen(now).catch(() => {});
@@ -403,7 +439,6 @@ export class DeviceSession extends DurableObject<Env> {
     const socket = this.socket;
     this.socket = null;
     this.device = null;
-    this.stopHeartbeat();
     if (socket) {
       try {
         socket.close(code, reason);
@@ -415,36 +450,6 @@ export class DeviceSession extends DurableObject<Env> {
     this.lastSeenAt = now;
     void this.recordSeen(now).catch(() => {});
     this.failPending(pendingError);
-  }
-
-  private startHeartbeat(): void {
-    this.stopHeartbeat();
-    this.heartbeatTimer = setInterval(() => {
-      if (!this.socket || this.pingId !== null) return;
-      const id = crypto.randomUUID();
-      this.pingId = id;
-      if (!this.send({ type: "ping", id })) {
-        this.closeSocket(CLOSE_HEARTBEAT_TIMEOUT, "Heartbeat timeout");
-        return;
-      }
-      this.pongTimer = setTimeout(() => {
-        if (this.pingId === id) {
-          this.closeSocket(CLOSE_HEARTBEAT_TIMEOUT, "Heartbeat timeout");
-        }
-      }, HEARTBEAT_TIMEOUT_MS);
-    }, HEARTBEAT_INTERVAL_MS);
-  }
-
-  private stopHeartbeat(): void {
-    if (this.heartbeatTimer !== null) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
-    }
-    if (this.pongTimer !== null) {
-      clearTimeout(this.pongTimer);
-      this.pongTimer = null;
-    }
-    this.pingId = null;
   }
 
   private send(message: ServerToDeviceMessage): boolean {

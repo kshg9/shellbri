@@ -1,9 +1,9 @@
-import { env } from "cloudflare:workers";
-import { exports } from "cloudflare:workers";
+import { env, exports } from "cloudflare:workers";
+import { runInDurableObject } from "cloudflare:test";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import { CLOSE_REPLACED, CLOSE_REVOKED } from "@shellbri/protocol";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "../src/index";
 import { sha256Hex } from "../src/crypto";
 import type { DeviceSession } from "../src/device-session";
@@ -58,7 +58,9 @@ class FakeDevice {
     readonly response: Response
   ) {
     socket.addEventListener("message", (event) => {
-      const frame = JSON.parse(String(event.data)) as Record<string, unknown>;
+      const raw = String(event.data);
+      const frame: Record<string, unknown> =
+        raw === "pong" ? { type: "auto-pong" } : (JSON.parse(raw) as Record<string, unknown>);
       const waiter = this.waiters.shift();
       if (waiter) waiter(frame);
       else this.queue.push(frame);
@@ -687,5 +689,28 @@ describe("device WebSocket transport", () => {
 
     await first.socket.close(1000, "done");
     await second.socket.close(1000, "done");
+  });
+
+  it("answers plain ping with pong and marks sockets offline when heartbeat goes stale", async () => {
+    const user = await createUser("hb-user");
+    const { deviceId, socket } = await connectDevice(user, "cred-hb");
+    const stub = deviceStub(deviceId);
+
+    // Plain "ping" gets Cloudflare's hibernation auto-response "pong".
+    socket.socket.send("ping");
+    expect(await socket.until("auto-pong")).toEqual({ type: "auto-pong" });
+    expect((await stub.status()).online).toBe(true);
+
+    // After >75s without a ping, status() prunes the stale socket.
+    const statusAfterStale = await runInDurableObject(stub, async (instance) => {
+      const realNow = Date.now();
+      const spy = vi.spyOn(Date, "now").mockReturnValue(realNow + 80_000);
+      try {
+        return await instance.status();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+    expect(statusAfterStale.online).toBe(false);
   });
 });
