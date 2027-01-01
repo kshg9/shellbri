@@ -224,14 +224,14 @@ importers:
         version: 6.0.1
       '@kitlangton/rolling-number':
         specifier: 0.4.1
-        version: 0.4.1(solid-js@1.9.21)
+        version: 0.4.1(solid-js@2.0.6)
       solid-js:
-        specifier: 1.9.21
-        version: 1.9.21
+        specifier: 2.0.6
+        version: 2.0.6
     devDependencies:
       '@kitlangton/knobs':
         specifier: 0.3.0
-        version: 0.3.0(solid-js@1.9.21)
+        version: 0.3.0(solid-js@2.0.6)
       '@tailwindcss/vite':
         specifier: 4.3.5
         version: 4.3.5(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0))
@@ -246,7 +246,7 @@ importers:
         version: 8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)
       vite-plugin-solid:
         specifier: 2.11.17
-        version: 2.11.17(solid-js@1.9.21)(supports-color@10.2.2)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0))
+        version: 2.11.17(solid-js@2.0.6)(supports-color@10.2.2)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0))
 
   packages/worker:
     dependencies:
@@ -943,6 +943,10 @@ packages:
     resolution: {integrity: sha512-P1Cz1dWaFfR4IR+U13mqqiGsLFf1KbayybWwdd2vfctdV6hDpUkgCY0nKOLLTMSoRd/jJNjtbqzf13K8DCCXQw==}
     engines: {node: '>=18'}
 
+  '@solidjs/signals@2.0.6':
+    resolution: {integrity: sha512-AY8ZIcCPLAuS0MBX0QhDUtZmrah6rvfqIoUYoepDhugQG2IcCJ/qLpmwl+6uilF9K6Rn4ZT1OMqtq1ucgqJ2Dg==}
+    engines: {node: '>=22.12.0'}
+
   '@speed-highlight/core@1.2.24':
     resolution: {integrity: sha512-qeW2e1l78afw8VhRPfPQ1Gjj+KU5XFQ/OFV5ti6eTa9bruO7mJyZtA4vw0ofqmA3tKCkROE9xLk3VZoeRc98nw==}
 
@@ -1265,9 +1269,6 @@ packages:
     resolution: {integrity: sha512-8BPK2r+sKWC8sDinRwLwrFMq2lXTBBwzYYEB9LiCznfMurOi4FOvQflq3XOLGG+HPdMSVpe+k/s96+AtDEOgPg==}
     engines: {node: '>= 8'}
 
-  csstype@3.2.4:
-    resolution: {integrity: sha512-PoKaoPzQapnEoqUSnHx1u6W6ku8CVEgKsnpmmzU3m1nwkidpPBQ8V/Zq2+bWNrsOKoKLwTGdbx6xF7BXP1zLVQ==}
-
   debug@4.4.3:
     resolution: {integrity: sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA==}
     engines: {node: '>=6.0'}
@@ -1559,15 +1560,15 @@ packages:
     engines: {node: '>=10'}
     hasBin: true
 
-  seroval-plugins@1.6.12:
-    resolution: {integrity: sha512-+reiwp/lYxiyctSrdvX7OQ1YLrcbWYgBiZrhSFL+V43b0/DGRLNVSDyZINbQe+tWplPOI2fw2dPrdv6hcc09kQ==}
-    engines: {node: '>=10'}
+  seroval-plugins@1.9.4:
+    resolution: {integrity: sha512-+jArv9SjFOmQ8zs+43Hq4RJy4II6vp3y9/dgLOn6Ko2LxJZE5VBlDCL+CF/uQd+TOkckqLy+eXaIMuVRA6i3eA==}
+    engines: {node: '>=20'}
     peerDependencies:
-      seroval: ^1.0
+      seroval: ^1.8.0
 
-  seroval@1.6.12:
-    resolution: {integrity: sha512-CqbIVfk/7GL3ITwZI55lcPbpQbjHZ2DD5cUj4iH7E9YsCfHNJV1mx7yNp86Z84w5IpmkZZS/2s5vPOWmVWSdQg==}
-    engines: {node: '>=10'}
+  seroval@1.9.12:
+    resolution: {integrity: sha512-sJu8ZdqN4hyo0IDIezc+1/Gi570hcNTfg1fD+sLKiAd2pX/Ap4jcYonlY0D0SBtBoS5lioor/cGyHZZXJtM+vA==}
+    engines: {node: '>=20'}
 
   sharp@0.35.5:
     resolution: {integrity: sha512-Ywn4OnzGukp7CDMrp08RQ50YKmuwG47brZgIVPTvBaaAfQlRlygrRqSrxdCiL9M+LlzLBiJ68IR1QqvzHyjC7g==}
@@ -1586,8 +1587,9 @@ packages:
     resolution: {integrity: sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A==}
     engines: {node: '>=8'}
 
-  solid-js@1.9.21:
-    resolution: {integrity: sha512-KN9H1aPHJHJG3si1y1PUJVohSellzJ2U2ls7HyfaRgYhBuVcXt7djyrLrEShDERfF1V0KfRvNa/QoMowawQbVQ==}
+  solid-js@2.0.6:
+    resolution: {integrity: sha512-DhF2/EuNONgW5WLzfqnNC6mdCD5ubSjBZjnj1SW5/8U+B+pPRL6jg6pv82uJHRjtyOT05otgF1vzai9SHk6Lxg==}
+    engines: {node: '>=22.12.0'}
 
   solid-refresh@0.6.3:
     resolution: {integrity: sha512-F3aPsX6hVw9ttm5LYlth8Q15x6MlI/J3Dn+o3EQyRTtTxidepSTwAYdozt01/YA+7ObcciagGEyXIopGZzQtbA==}
@@ -2200,15 +2202,15 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.3
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@kitlangton/knobs@0.3.0(solid-js@1.9.21)':
+  '@kitlangton/knobs@0.3.0(solid-js@2.0.6)':
     dependencies:
-      '@kitlangton/rolling-number': 0.4.1(solid-js@1.9.21)
+      '@kitlangton/rolling-number': 0.4.1(solid-js@2.0.6)
     optionalDependencies:
-      solid-js: 1.9.21
+      solid-js: 2.0.6
 
-  '@kitlangton/rolling-number@0.4.1(solid-js@1.9.21)':
+  '@kitlangton/rolling-number@0.4.1(solid-js@2.0.6)':
     optionalDependencies:
-      solid-js: 1.9.21
+      solid-js: 2.0.6
 
   '@modelcontextprotocol/client@2.6.0':
     dependencies:
@@ -2300,6 +2302,8 @@ snapshots:
   '@rolldown/pluginutils@1.1.2': {}
 
   '@sindresorhus/is@7.2.0': {}
+
+  '@solidjs/signals@2.0.6': {}
 
   '@speed-highlight/core@1.2.24': {}
 
@@ -2500,12 +2504,12 @@ snapshots:
       html-entities: 2.3.3
       parse5: 7.3.0
 
-  babel-preset-solid@1.9.19(@babel/core@7.29.21(supports-color@10.2.2))(solid-js@1.9.21):
+  babel-preset-solid@1.9.19(@babel/core@7.29.21(supports-color@10.2.2))(solid-js@2.0.6):
     dependencies:
       '@babel/core': 7.29.21(supports-color@10.2.2)
       babel-plugin-jsx-dom-expressions: 0.40.14(@babel/core@7.29.21(supports-color@10.2.2))
     optionalDependencies:
-      solid-js: 1.9.21
+      solid-js: 2.0.6
 
   baseline-browser-mapping@2.11.46: {}
 
@@ -2534,8 +2538,6 @@ snapshots:
       path-key: 3.1.1
       shebang-command: 2.0.0
       which: 2.0.2
-
-  csstype@3.2.4: {}
 
   debug@4.4.3(supports-color@10.2.2):
     dependencies:
@@ -2780,11 +2782,11 @@ snapshots:
 
   semver@7.8.6: {}
 
-  seroval-plugins@1.6.12(seroval@1.6.12):
+  seroval-plugins@1.9.4(seroval@1.9.12):
     dependencies:
-      seroval: 1.6.12
+      seroval: 1.9.12
 
-  seroval@1.6.12: {}
+  seroval@1.9.12: {}
 
   sharp@0.35.5(@types/node@26.6.12):
     dependencies:
@@ -2825,18 +2827,18 @@ snapshots:
 
   shebang-regex@3.0.0: {}
 
-  solid-js@1.9.21:
+  solid-js@2.0.6:
     dependencies:
-      csstype: 3.2.4
-      seroval: 1.6.12
-      seroval-plugins: 1.6.12(seroval@1.6.12)
+      '@solidjs/signals': 2.0.6
+      seroval: 1.9.12
+      seroval-plugins: 1.9.4(seroval@1.9.12)
 
-  solid-refresh@0.6.3(solid-js@1.9.21)(supports-color@10.2.2):
+  solid-refresh@0.6.3(solid-js@2.0.6)(supports-color@10.2.2):
     dependencies:
       '@babel/generator': 7.29.21
       '@babel/helper-module-imports': 7.29.17(supports-color@10.2.2)
       '@babel/types': 7.29.20
-      solid-js: 1.9.21
+      solid-js: 2.0.6
     transitivePeerDependencies:
       - supports-color
 
@@ -2900,14 +2902,14 @@ snapshots:
       escalade: 3.2.0
       picocolors: 1.1.1
 
-  vite-plugin-solid@2.11.17(solid-js@1.9.21)(supports-color@10.2.2)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)):
+  vite-plugin-solid@2.11.17(solid-js@2.0.6)(supports-color@10.2.2)(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)):
     dependencies:
       '@babel/core': 7.29.21(supports-color@10.2.2)
       '@types/babel__core': 7.20.5
-      babel-preset-solid: 1.9.19(@babel/core@7.29.21(supports-color@10.2.2))(solid-js@1.9.21)
+      babel-preset-solid: 1.9.19(@babel/core@7.29.21(supports-color@10.2.2))(solid-js@2.0.6)
       merge-anything: 5.1.7
-      solid-js: 1.9.21
-      solid-refresh: 0.6.3(solid-js@1.9.21)(supports-color@10.2.2)
+      solid-js: 2.0.6
+      solid-refresh: 0.6.3(solid-js@2.0.6)(supports-color@10.2.2)
       vite: 8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)
       vitefu: 1.1.4(vite@8.4.6(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0))
     transitivePeerDependencies:
