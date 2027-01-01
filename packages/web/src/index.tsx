@@ -1,4 +1,4 @@
-import { render } from "solid-js/web";
+import { render } from "@solidjs/web";
 import "@kitlangton/rolling-number/styles.css";
 import "./styles.css";
 import App from "./App";

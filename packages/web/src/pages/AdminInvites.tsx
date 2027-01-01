@@ -1,4 +1,4 @@
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import {
   ApiError,
   api,
@@ -56,9 +56,12 @@ export default function AdminInvites() {
     }
   };
 
-  onMount(() => {
-    void load();
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      void load();
+    },
+  );
 
   const handleCreate = async (event: SubmitEvent) => {
     event.preventDefault();
@@ -168,7 +171,7 @@ export default function AdminInvites() {
                     <span class={FIELD_LABEL_CLASS}>Label</span>
                     <input
                       type="text"
-                      maxLength={120}
+                      maxlength={120}
                       placeholder="e.g. Alex · Laptop"
                       value={label()}
                       onInput={(e) => setLabel(e.currentTarget.value)}

@@ -1,5 +1,4 @@
-import { createSignal, onMount, Show, type Component } from "solid-js";
-import { Dynamic } from "solid-js/web";
+import { createEffect, createSignal, Show } from "solid-js";
 import { api, type SessionInfo } from "./api";
 import AppShell, { type Page } from "./components/AppShell";
 import { Card } from "./components/Card";
@@ -36,28 +35,28 @@ function NotFound() {
 export default function App() {
   const [session, setSession] = createSignal<SessionInfo | null>(null);
   const [loading, setLoading] = createSignal(true);
-  const [labPage, setLabPage] = createSignal<Component | null>(null);
 
   const path = window.location.pathname;
-  const isLab = import.meta.env.DEV && path === "/lab";
   const frameless =
     path === "/device" ||
     path === "/authorize" ||
     path === "/login" ||
     path === "/invite-required";
 
-  onMount(async () => {
-    if (import.meta.env.DEV && path === "/lab") {
-      void import("./pages/Lab").then((module) => setLabPage(() => module.default));
-    }
-    try {
-      setSession(await api<SessionInfo>("/api/session"));
-    } catch {
-      setSession(null);
-    } finally {
-      setLoading(false);
-    }
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      void (async () => {
+        try {
+          setSession(await api<SessionInfo>("/api/session"));
+        } catch {
+          setSession(null);
+        } finally {
+          setLoading(false);
+        }
+      })();
+    },
+  );
 
   const page: Page =
     path === "/console"
@@ -81,9 +80,7 @@ export default function App() {
                 ? "Invite required · shellbri"
                 : path === "/authorize"
                   ? "Authorize · shellbri"
-                  : isLab
-                    ? "Lab · shellbri"
-                    : "Not found · shellbri";
+                  : "Not found · shellbri";
 
   return (
     <Show
@@ -91,52 +88,36 @@ export default function App() {
       fallback={
         <div
           class={`flex min-h-dvh items-center justify-center ${
-            frameless || isLab ? "bg-canvas" : "bg-surface"
+            frameless ? "bg-canvas" : "bg-surface"
           }`}
         >
           <Spinner class="h-8 w-8" />
         </div>
       }
     >
-      <Show
-        when={isLab}
-        fallback={
-          frameless ? (
-            path === "/login" ? (
-              <Login session={session()} />
-            ) : path === "/device" ? (
-              <DeviceVerify />
-            ) : path === "/invite-required" ? (
-              <InviteRequiredPage />
-            ) : (
-              <Consent />
-            )
+      {frameless ? (
+        path === "/login" ? (
+          <Login session={session()} />
+        ) : path === "/device" ? (
+          <DeviceVerify />
+        ) : path === "/invite-required" ? (
+          <InviteRequiredPage />
+        ) : (
+          <Consent />
+        )
+      ) : (
+        <AppShell session={session()} page={page}>
+          {path === "/" ? (
+            <Landing session={session()} />
+          ) : path === "/console" ? (
+            <Console session={session()} />
+          ) : path === "/admin" || path === "/admin/invites" ? (
+            <AdminInvites />
           ) : (
-            <AppShell session={session()} page={page}>
-              {path === "/" ? (
-                <Landing session={session()} />
-              ) : path === "/console" ? (
-                <Console session={session()} />
-              ) : path === "/admin" || path === "/admin/invites" ? (
-                <AdminInvites />
-              ) : (
-                <NotFound />
-              )}
-            </AppShell>
-          )
-        }
-      >
-        <Show
-          when={labPage()}
-          fallback={
-            <div class="grid min-h-dvh place-items-center bg-canvas">
-              <Spinner class="h-8 w-8" />
-            </div>
-          }
-        >
-          {(component) => <Dynamic component={component()} />}
-        </Show>
-      </Show>
+            <NotFound />
+          )}
+        </AppShell>
+      )}
     </Show>
   );
 }

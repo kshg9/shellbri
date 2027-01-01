@@ -1,4 +1,4 @@
-import { createSignal, For, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import { api, providerLabel } from "../api";
 import AuthFrame from "../components/AuthFrame";
 import { Button } from "../components/Button";
@@ -244,21 +244,26 @@ export default function Consent() {
   const [error, setError] = createSignal<string | null>(null);
   const [busy, setBusy] = createSignal(false);
 
-  onMount(async () => {
-    try {
-      const data = await api<ConsentInfo & { redirect?: string }>(
-        `/api/authorize${window.location.search}`
-      );
-      if (data.redirect) {
-        window.location.replace(data.redirect);
-        return;
-      }
-      setInfo(data);
-      setSelected(data.scope);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Authorization failed.");
-    }
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      void (async () => {
+        try {
+          const data = await api<ConsentInfo & { redirect?: string }>(
+            `/api/authorize${window.location.search}`
+          );
+          if (data.redirect) {
+            window.location.replace(data.redirect);
+            return;
+          }
+          setInfo(data);
+          setSelected(data.scope);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "Authorization failed.");
+        }
+      })();
+    },
+  );
 
   const toggleScope = (scope: string) => {
     setSelected((current) =>

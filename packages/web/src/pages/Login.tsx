@@ -38,9 +38,12 @@ export default function Login(props: { session: SessionInfo | null }) {
     return `${providers().length > 0 ? providers().map(providerLabel).join(" · ") : "OAuth 2.1"} · console session`;
   };
 
-  createEffect(() => {
-    if (props.session?.user) window.location.replace(next);
-  });
+  createEffect(
+    () => props.session?.user,
+    (user) => {
+      if (user) window.location.replace(next);
+    },
+  );
 
   return (
     <AuthFrame title="Sign in to shellbri" meta={meta()}>

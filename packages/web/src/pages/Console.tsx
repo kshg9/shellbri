@@ -1,5 +1,5 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
-import { RollingNumber } from "@kitlangton/rolling-number/solid";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
+import { RollingNumber } from "../components/RollingNumber";
 import { ApiError, api, formatDate, providerLabel, type SessionInfo } from "../api";
 import Alert from "../components/Alert";
 import { Button } from "../components/Button";
@@ -43,11 +43,14 @@ export default function Console(props: { session: SessionInfo | null }) {
     }
   };
 
-  onMount(() => {
-    void load();
-    const timer = setInterval(() => void load(), 5000);
-    onCleanup(() => clearInterval(timer));
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      void load();
+      const timer = setInterval(() => void load(), 5000);
+      onCleanup(() => clearInterval(timer));
+    },
+  );
 
   const revoke = async (id: string) => {
     setBusy(id);

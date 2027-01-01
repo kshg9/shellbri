@@ -1,4 +1,4 @@
-import { createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, Show } from "solid-js";
 
 export type RelayTool = "read" | "grep" | "exec" | "write";
 export type RelayStatus = "idle" | "routing" | "returning" | "done" | "blocked";
@@ -134,14 +134,17 @@ export function RelayVisualizerView(props: RelayViewProps) {
   let trackEl: HTMLDivElement | undefined;
   const [trackWidth, setTrackWidth] = createSignal(0);
 
-  onMount(() => {
-    if (!trackEl) return;
-    const update = () => setTrackWidth(trackEl?.clientWidth ?? 0);
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(trackEl);
-    onCleanup(() => observer.disconnect());
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      if (!trackEl) return;
+      const update = () => setTrackWidth(trackEl?.clientWidth ?? 0);
+      update();
+      const observer = new ResizeObserver(update);
+      observer.observe(trackEl);
+      onCleanup(() => observer.disconnect());
+    },
+  );
 
   const activeNode = () => {
     if (props.status === "idle") return -1;
@@ -184,7 +187,7 @@ export function RelayVisualizerView(props: RelayViewProps) {
               return (
                 <button
                   type="button"
-                  aria-pressed={active()}
+                  aria-pressed={active() ? "true" : "false"}
                   disabled
                   class={`sb-tactile rounded-[6px] border px-2.5 py-1 font-mono text-mono-sm leading-5 font-medium disabled:cursor-default ${
                     active()
@@ -202,7 +205,7 @@ export function RelayVisualizerView(props: RelayViewProps) {
         <button
           type="button"
           role="switch"
-          aria-checked={props.readOnly}
+          aria-checked={props.readOnly ? "true" : "false"}
           disabled
           class="sb-tactile inline-flex items-center gap-2 font-mono text-mono-sm leading-5 text-ink-body hover:text-ink-primary disabled:cursor-default"
         >

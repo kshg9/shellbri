@@ -1,4 +1,4 @@
-import { createSignal, For, Match, onMount, Show, Switch } from "solid-js";
+import { createEffect, createSignal, For, Match, Show, Switch } from "solid-js";
 import { ApiError, api } from "../api";
 import AuthFrame from "../components/AuthFrame";
 import { Button } from "../components/Button";
@@ -245,24 +245,29 @@ export default function DeviceVerify() {
   const [state, setState] = createSignal<DeviceVerifyState>({ status: "loading" });
   const [busy, setBusy] = createSignal(false);
 
-  onMount(async () => {
-    try {
-      const info = await api<DeviceInfo>(
-        `/api/device?code=${encodeURIComponent(code)}&binding=${encodeURIComponent(binding)}`
-      );
-      setState({ status: "ready", info });
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        const next = `${window.location.pathname}${window.location.search}`;
-        window.location.replace(`/login?next=${encodeURIComponent(next)}`);
-        return;
-      }
-      setState({
-        status: "error",
-        message: err instanceof Error ? err.message : "Invalid verification link.",
-      });
-    }
-  });
+  createEffect(
+    () => undefined,
+    () => {
+      void (async () => {
+        try {
+          const info = await api<DeviceInfo>(
+            `/api/device?code=${encodeURIComponent(code)}&binding=${encodeURIComponent(binding)}`
+          );
+          setState({ status: "ready", info });
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) {
+            const next = `${window.location.pathname}${window.location.search}`;
+            window.location.replace(`/login?next=${encodeURIComponent(next)}`);
+            return;
+          }
+          setState({
+            status: "error",
+            message: err instanceof Error ? err.message : "Invalid verification link.",
+          });
+        }
+      })();
+    },
+  );
 
   const decide = async (decision: "approve" | "deny") => {
     const current = state();

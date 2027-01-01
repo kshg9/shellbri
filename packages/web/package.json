@@ -12,14 +12,14 @@
     "@fontsource/commissioner": "^6.0.2",
     "@fontsource/red-hat-mono": "^6.0.1",
     "@kitlangton/rolling-number": "0.4.1",
-    "solid-js": "1.9.21"
+    "@solidjs/web": "2.0.6",
+    "solid-js": "2.0.6"
   },
   "devDependencies": {
-    "@kitlangton/knobs": "0.3.0",
+    "@solidjs/vite-plugin": "3.0.1",
     "@tailwindcss/vite": "4.3.5",
     "tailwindcss": "4.3.5",
     "typescript": "7.1.2",
-    "vite": "8.4.6",
-    "vite-plugin-solid": "2.11.17"
+    "vite": "8.4.6"
   }
 }

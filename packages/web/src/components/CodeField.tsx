@@ -9,7 +9,7 @@ export default function CodeField(props: { value: string; label: string }) {
     <div class="flex flex-col items-stretch gap-2 sm:flex-row sm:items-center">
       <input
         type="text"
-        readOnly
+        readonly
         value={props.value}
         aria-label={props.label}
         class="h-10 min-w-0 flex-1 rounded-[6px] border border-border bg-surface-recessed px-4 font-mono text-mono-md text-ink-primary tabular-nums transition-colors duration-[120ms] ease-out focus:border-ink-secondary focus:outline-none"

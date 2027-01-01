@@ -1,4 +1,5 @@
-import { splitProps, type JSX } from "solid-js";
+import { omit } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
 type ButtonVariant = "primary" | "secondary" | "destructive";
 type ButtonSize = "sm" | "md";
@@ -33,14 +34,14 @@ type ButtonProps = JSX.ButtonHTMLAttributes<HTMLButtonElement> & {
 };
 
 export function Button(props: ButtonProps) {
-  const [local, rest] = splitProps(props, ["variant", "size", "class", "children", "type"]);
+  const rest = omit(props, "variant", "size", "class", "children", "type");
   return (
     <button
       {...rest}
-      type={local.type ?? "button"}
-      class={buttonClass(local.variant, local.size, local.class)}
+      type={props.type ?? "button"}
+      class={[buttonClass(props.variant, props.size), props.class]}
     >
-      {local.children}
+      {props.children}
     </button>
   );
 }
@@ -51,10 +52,10 @@ type ButtonLinkProps = JSX.AnchorHTMLAttributes<HTMLAnchorElement> & {
 };
 
 export function ButtonLink(props: ButtonLinkProps) {
-  const [local, rest] = splitProps(props, ["variant", "size", "class", "children"]);
+  const rest = omit(props, "variant", "size", "class", "children");
   return (
-    <a {...rest} class={buttonClass(local.variant, local.size, local.class)}>
-      {local.children}
+    <a {...rest} class={[buttonClass(props.variant, props.size), props.class]}>
+      {props.children}
     </a>
   );
 }
