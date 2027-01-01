@@ -56,7 +56,7 @@
 	],
 	// The SolidJS console is built into packages/web/dist and served through
 	// this binding. Only dynamic routes hit the Worker; static assets
-	// (/icon.svg, /icon.png, /assets/*) bypass it so Cloudflare applies
+	// (/icon.svg, /icon.png, /favicon.ico, /assets/*) bypass it so Cloudflare applies
 	// public/_headers rules. Everything else falls back to index.html via the
 	// SPA handler (/, /console, /login, /device, /authorize, /admin/*).
 	"assets": {
