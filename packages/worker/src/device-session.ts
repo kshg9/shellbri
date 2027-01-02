@@ -153,6 +153,11 @@ export class DeviceSession extends DurableObject<Env> {
       const existing = this.slots.get(key);
       if (existing) {
         this.socketToKey.delete(existing.socket);
+        try {
+          existing.socket.close(CLOSE_REPLACED, "Replaced by a newer connection");
+        } catch {
+          // Already closed.
+        }
       }
       const slot: PortalSlot = {
         key,
@@ -582,7 +587,7 @@ export class DeviceSession extends DurableObject<Env> {
     this.slots.delete(key);
     const now = new Date().toISOString();
     this.lastSeenAt = now;
-    void this.recordSeen(now).catch(() => {});
+    this.ctx.waitUntil(this.recordSeen(now).catch(() => {}));
     this.failSlotPending(slot, reason ? `Device disconnected: ${reason}` : "Device disconnected.");
   }
 
@@ -603,7 +608,7 @@ export class DeviceSession extends DurableObject<Env> {
     }
     const now = new Date().toISOString();
     this.lastSeenAt = now;
-    void this.recordSeen(now).catch(() => {});
+    this.ctx.waitUntil(this.recordSeen(now).catch(() => {}));
     this.failSlotPending(slot, pendingError);
   }
 

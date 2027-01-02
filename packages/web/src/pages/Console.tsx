@@ -220,25 +220,34 @@ export default function Console(props: { session: SessionInfo | null }) {
                       </Button>
                     </div>
                     <Show when={(device.portals?.length ?? 0) > 0}>
-                      <div class="flex flex-col gap-2 border-l border-border pl-4">
-                        <For each={device.portals}>
-                          {(portal) => (
-                            <div class="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:justify-between">
-                              <div class="flex min-w-0 items-center gap-2">
-                                <span class="truncate font-label text-label-sm text-ink-primary">
-                                  {portal.name}
-                                </span>
-                                <StatusPill online={portal.online} />
+                      <div class="ml-2 flex flex-col border-l border-border pl-4">
+                        <div class="divide-y divide-border overflow-hidden rounded-sm border border-border bg-surface-recessed">
+                          <For each={device.portals}>
+                            {(portal) => (
+                              <div class="flex flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between">
+                                <div class="flex min-w-0 items-center gap-2">
+                                  <span class="shrink-0 truncate font-label text-label-md text-ink-primary">
+                                    {portal.name}
+                                  </span>
+                                  <StatusPill online={portal.online} />
+                                </div>
+                                <div class="flex min-w-0 items-center gap-2 font-mono text-mono-sm text-ink-secondary tabular-nums">
+                                  <span class="truncate text-ink-body">
+                                    {portal.workspaceRoot || portal.id}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span class="shrink-0">
+                                    {portal.online
+                                      ? "Active now"
+                                      : portal.lastSeenAt
+                                        ? `Last seen ${formatDate(portal.lastSeenAt)}`
+                                        : "Offline"}
+                                  </span>
+                                </div>
                               </div>
-                              <p class="truncate font-mono text-mono-sm text-ink-secondary tabular-nums">
-                                {portal.workspaceRoot || portal.id}
-                                {!portal.online && portal.lastSeenAt
-                                  ? ` · last seen ${formatDate(portal.lastSeenAt)}`
-                                  : ""}
-                              </p>
-                            </div>
-                          )}
-                        </For>
+                            )}
+                          </For>
+                        </div>
                       </div>
                     </Show>
                   </div>
