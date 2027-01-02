@@ -13,6 +13,7 @@ import {
   removeProcessSession,
   sendInput,
   startProcess,
+  setShellWrapper,
   startProcessSession,
   stopProcess,
   subscribeProcessOutput,
@@ -295,5 +296,27 @@ describe("process sessions", () => {
       cursorMatch = /cursor=(\d+)/.exec(lastText);
     }
     expect(combined).toContain("AFTER-2MB-MARKER");
+  });
+});
+
+describe("shell wrapper", () => {
+  const run = async (command: string, cwd: string): Promise<string> => {
+    const session = startProcessSession(command, cwd);
+    await waitForSessionExit(session, 5_000);
+    return session.output;
+  };
+
+  afterEach(() => setShellWrapper([]));
+
+  it("prefixes commands with the configured wrapper", async () => {
+    setShellWrapper(["env", "SHELLBRI_WRAPPED=yes"]);
+    expect(await run('printf "%s" "$SHELLBRI_WRAPPED"', process.cwd())).toBe("yes");
+  });
+
+  it("skips nix develop when no flake.nix is above the working directory", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shellbri-noflake-"));
+    setShellWrapper(["nix", "develop", "-c"]);
+    expect(await run("printf plain", dir)).toBe("plain");
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

@@ -23,6 +23,7 @@ import { DeviceDaemon } from "./daemon.js";
 import { resolveWorkspaceRoots } from "./exec.js";
 import { DaemonEventBus } from "./events.js";
 import { AuditTui, attachPlainLog } from "./tui.js";
+import { setShellWrapper } from "./process-sessions.js";
 
 type Flags = Map<string, string | true>;
 
@@ -78,7 +79,7 @@ function printHelp(): void {
 
 Usage:
   shellbri connect [--url <origin>] [--name <name>] [--workspace <dir>] [--force] [--no-open] [--no-daemon] [--plain] [--read-only]
-  shellbri daemon  [--workspace <dir>] [--plain] [--read-only]
+  shellbri daemon  [--workspace <dir>] [--plain] [--read-only] [--shell-wrapper <command>]
   shellbri logout [--url <origin>]
   shellbri status
   shellbri help
@@ -98,6 +99,7 @@ Options:
   --no-daemon          Pair only, then exit without keeping the device connected
   --plain              Disable the inline audit TUI and print one-line tool logs instead
   --read-only          Block exec and mutating/process-control tools (read/search only)
+  --shell-wrapper <c>  Prefix every command, e.g. "nix develop -c" (env: SHELLBRI_SHELL_WRAPPER)
   --debug              Print daemon connection debug logs to stderr
 
 Environment:
@@ -197,6 +199,9 @@ function pickWorkspaceRoots(flags: Flags, config: DeviceConfig): string[] {
 async function runDaemon(config: DeviceConfig, flags: Flags): Promise<void> {
   const workspaceRoots = pickWorkspaceRoots(flags, config);
   const readOnly = flags.has("read-only");
+  const wrapper = flagString(flags, "shell-wrapper") ?? process.env.SHELLBRI_SHELL_WRAPPER ?? "";
+  // Split on whitespace only; quoted arguments are not supported.
+  setShellWrapper(wrapper.split(/\s+/).filter(Boolean));
   const events = new DaemonEventBus();
   const useTui = process.stdout.isTTY && process.stdin.isTTY && !flags.has("plain");
   let tui: AuditTui | null = null;

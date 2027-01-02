@@ -199,7 +199,32 @@ export function killProcessSession(session: ProcessSession, signal: NodeJS.Signa
   }
 }
 
-function shellFor(command: string): { shell: string; args: string[] } {
+let shellWrapper: string[] = [];
+
+/** Sets a command prefix, such as ["nix", "develop", "-c"], for every shell command. */
+export function setShellWrapper(argv: string[]): void {
+  shellWrapper = [...argv];
+}
+
+function hasFileUpward(start: string, name: string): boolean {
+  for (let dir = start; ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, name))) return true;
+    if (dir === path.dirname(dir)) return false;
+  }
+}
+
+function shellFor(command: string, cwd: string): { shell: string; args: string[] } {
+  const base = plainShellFor(command);
+  const [wrapper, ...wrapperArgs] = shellWrapper;
+  if (wrapper === undefined) return base;
+  // `nix develop` fails outside a flake, so run those commands unwrapped.
+  if (wrapper === "nix" && wrapperArgs[0] === "develop" && !hasFileUpward(cwd, "flake.nix")) {
+    return base;
+  }
+  return { shell: wrapper, args: [...wrapperArgs, base.shell, ...base.args] };
+}
+
+function plainShellFor(command: string): { shell: string; args: string[] } {
   if (process.platform === "win32") {
     return { shell: process.env.ComSpec ?? "cmd.exe", args: ["/d", "/s", "/c", command] };
   }
@@ -229,7 +254,7 @@ export function startProcessSession(command: string, cwd: string): ProcessSessio
     spool.once("close", () => resolve());
     spool.once("error", () => resolve());
   });
-  const { shell, args } = shellFor(command);
+  const { shell, args } = shellFor(command, cwd);
   const child = spawn(shell, args, {
     cwd,
     env: process.env,
