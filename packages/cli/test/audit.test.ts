@@ -323,3 +323,15 @@ describe("JSONL audit log", () => {
     }
   });
 });
+
+describe("history tail read", () => {
+  it("reads only the end of a large log", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "shellbri-tail-"));
+    const file = path.join(dir, "audit.jsonl");
+    const line = (portalId: string, summary: string): string =>
+      `${JSON.stringify({ timestamp: "t", portalId, tool: "exec", summary, status: "ok", durationMs: 1 })}\n`;
+    fs.writeFileSync(file, line("mine", "too old") + line("other", "x".repeat(1000)).repeat(1500) + line("mine", "recent"));
+    expect(readPortalHistory("mine", 20, file).map((r) => r.summary)).toEqual(["recent"]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+});

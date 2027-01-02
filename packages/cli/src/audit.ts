@@ -5,6 +5,8 @@ import type { DaemonEventBus, ToolStatus } from "./events.js";
 
 export const DEFAULT_HISTORY_LIMIT = 20;
 export const MAX_HISTORY_LIMIT = 100;
+/** History reads only this much from the end of the log, which grows without bound. */
+export const HISTORY_READ_BYTES = 1024 * 1024;
 
 export interface AuditRecord {
   timestamp: string;
@@ -89,6 +91,22 @@ export function appendAuditRecord(record: AuditRecord, filePath = auditLogPath()
   }
 }
 
+/** The last `maxBytes` of a file, starting at a line boundary. */
+function readLogTail(filePath: string, maxBytes: number): string {
+  const fd = fs.openSync(filePath, "r");
+  try {
+    const size = fs.fstatSync(fd).size;
+    const length = Math.min(size, maxBytes);
+    const buffer = Buffer.alloc(length);
+    const bytesRead = fs.readSync(fd, buffer, 0, length, size - length);
+    const text = buffer.subarray(0, bytesRead).toString("utf8");
+    // A cut first line is incomplete JSON; drop it.
+    return size > length ? text.slice(text.indexOf("\n") + 1) : text;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 /**
  * Reads the last `limit` audit records (default 20, max 100) for a given portal
  * from `audit.jsonl`, redacting obvious secrets in summaries.
@@ -101,7 +119,7 @@ export function readPortalHistory(
   const capped = Math.max(1, Math.min(MAX_HISTORY_LIMIT, Math.floor(limit)));
   let raw: string;
   try {
-    raw = fs.readFileSync(filePath, "utf8");
+    raw = readLogTail(filePath, HISTORY_READ_BYTES);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw error;
