@@ -525,10 +525,8 @@ D1 (`packages/worker/migrations/`):
   accounts until account linking exists.
 - `console_sessions(token_hash, user_id, expires_at, created_at)`.
 - `devices(id, user_id, name, platform, token_hash, protocol_version,
-  created_at, last_seen_at, revoked_at)`.
-  (The temporary `portals` table from `0004_portals.sql` is dropped by
-  `0005_drop_portals.sql`; portal presence is tracked solely by open
-  WebSockets in each device's DO.)
+  created_at, last_seen_at, revoked_at)`. Portal presence is tracked solely
+  by open WebSockets in each device's DO; D1 has no portals table.
 - `pairing_codes(code_hash, device_code_hash, binding_hash, code_challenge,
   device_name, platform, protocol_version, user_id, approved_at, denied_at,
   claimed_at, expires_at, created_at)`.
