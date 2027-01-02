@@ -19,18 +19,18 @@ with trusted publishing.
 ## Local development
 
 ```sh
-npm install
-npm run typecheck
-npm test
-npm run build
+pnpm install
+pnpm run typecheck
+pnpm test
+pnpm run build
 ```
 
 Apply the D1 schema locally, then start the Worker:
 
 ```sh
 cd packages/worker
-npx wrangler d1 migrations apply shellbri --local
-npx wrangler dev --var MCP_RESOURCE:http://localhost:8787/mcp
+pnpm exec wrangler d1 migrations apply shellbri --local
+pnpm exec wrangler dev --var MCP_RESOURCE:http://localhost:8787/mcp
 ```
 
 Open `http://localhost:8787`. Use `localhost`, not `127.0.0.1`, and keep the
@@ -38,7 +38,7 @@ Open `http://localhost:8787`. Use `localhost`, not `127.0.0.1`, and keep the
 origin, and the Worker rejects requests whose origin does not match it.
 
 The web console lives in `packages/web` (SolidJS + Vite + Tailwind v4).
-`npm run dev` and `npm run build` build it automatically; the Worker serves the
+`pnpm run dev` and `pnpm run build` build it automatically; the Worker serves the
 built `packages/web/dist` through its `ASSETS` binding. The console talks to the
 Worker's JSON API under `/api/*` (`/api/session`, `/api/devices`,
 `/api/device`, `/api/authorize`).
@@ -52,7 +52,7 @@ your account, with live online/offline status.
 To pair a machine locally, build the CLI and run:
 
 ```sh
-npm run build
+pnpm run build
 node packages/cli/dist/index.js connect --url http://localhost:8787 --name "my laptop"
 ```
 
@@ -114,12 +114,20 @@ a `read-only` badge. The flag is per run and is not saved in `device.json`;
 pass it to each `connect` or `daemon` invocation (including after
 `connect --no-daemon`).
 
+Pass `--shell-wrapper "<command>"` (or set `SHELLBRI_SHELL_WRAPPER`) to prefix
+every `exec`/`start_process` command, for example
+`--shell-wrapper "nix develop -c"` to run inside a Nix dev shell. Arguments are
+split on whitespace (no quoting). When the wrapper is `nix develop -c` and no
+`flake.nix` exists above the command's working directory, the command runs
+unwrapped, since `nix develop` fails outside a flake.
+
 Other CLI commands:
 
 ```sh
 node packages/cli/dist/index.js daemon                 # reconnect with saved credentials
 node packages/cli/dist/index.js daemon --plain         # one-line logs instead of the TUI
 node packages/cli/dist/index.js daemon --read-only     # refuse exec and mutating tools
+node packages/cli/dist/index.js daemon --shell-wrapper "nix develop -c"  # run commands in a dev shell
 node packages/cli/dist/index.js status
 node packages/cli/dist/index.js logout                 # revoke the device and remove credentials
 node packages/cli/dist/index.js connect --force        # pair a new device
@@ -139,19 +147,24 @@ can call the device tools:
 
 - `exec` — run a shell command on one of your paired devices. If it is still
   running after `yieldTimeMs` (default 10s), it returns a `sessionId` instead of
-  blocking; full output is spooled to a file on the device. Bounded results keep
-  the tail, with the exit/timed-out/cancelled line at the top and an
-  `[earlier output truncated; …; full log: <path>]` notice when earlier output
-  was dropped.
+  blocking; full output is spooled to a file on the device. Over-budget results
+  keep the first 400 lines/10 KiB and the last 1600 lines/40 KiB, separated by a
+  `[... N lines omitted; call read_process with sessionId=… cursor=… to read on …]`
+  marker, with the exit/timed-out/cancelled line at the top and an
+  `[output truncated; …; sessionId=…; full log: <path>]` notice at the end.
+  Truncated sessions stay readable with `read_process` until they expire.
 - `start_process` / `read_process` / `send_input` / `stop_process` /
   `list_sessions` — persistent process sessions for REPLs and long-running jobs.
   Up to 32 process sessions can exist at once; finished ones are evicted
-  oldest-first, and starting another while all 32 are running returns a clear
+  oldest-first and expire 60 minutes after exit, and starting another while all
+  32 are running returns a clear
   error. `read_process` uses an opaque cursor so output is neither lost nor
   duplicated.
 - `read` / `write` / `edit` / `ls` — work with files inside a device's
-  workspace. `read` pages by 1-based line `offset` and returns a continuation
-  notice when more lines remain. `write` supports `append` and atomic replace;
+  workspace. `read` takes one `path` or up to 20 `files` entries (each with its
+  own 1-based `offset`/`limit`) sharing a 100 KiB output budget, pages by
+  1-based line `offset`, and returns a continuation notice when more lines
+  remain. `write` supports `append` and atomic replace;
   concurrent `write`/`edit` calls to the same canonical path are serialized
   in-process. `edit` takes an `edits[]` batch of exact, unique, non-overlapping
   replacements and returns a unified diff plus the first changed line.
@@ -202,8 +215,8 @@ its button. Never commit `.dev.vars`.
 
    ```sh
    cd packages/worker
-   npx wrangler secret put GITHUB_CLIENT_ID
-   npx wrangler secret put GITHUB_CLIENT_SECRET
+   pnpm exec wrangler secret put GITHUB_CLIENT_ID
+   pnpm exec wrangler secret put GITHUB_CLIENT_SECRET
    ```
 
 ### Google OAuth client
@@ -215,7 +228,7 @@ its button. Never commit `.dev.vars`.
 4. Put the Client ID and Client secret in `.dev.vars` as `GOOGLE_CLIENT_ID` and
    `GOOGLE_CLIENT_SECRET`.
 5. For a deployed Worker, add your deployed callback URI to the same client and
-   set the secrets with `npx wrangler secret put`.
+   set the secrets with `pnpm exec wrangler secret put`.
 
 If Google shows a "Google hasn't verified this app" screen while testing, use
 **Advanced** -> continue; add test users in the OAuth consent screen settings

@@ -15,50 +15,57 @@ and executed there. The cloud never runs shell commands itself.
 
 - Repository: `kshg9/shellbri` (public, MIT)
 - Live Worker: `https://shellbri.j22.workers.dev` (MCP at `/mcp`)
-- npm: `@shellbri/cli` (bin `shellbri`) is the only published package, from a
-  manual local publish (no provenance yet). `@shellbri/protocol` is private and
-  bundled into the CLI at build time.
+- npm: `@shellbri/cli` (bin `shellbri`) is the only published package, released
+  through the trusted-publishing workflow (SLSA provenance attestations since
+  the v0.1.5 workflow release). `@shellbri/protocol` is private and bundled
+  into the CLI at build time.
 - Workspace root: this directory. `../corpus/` is read-only reference material.
 
 ## Current status
 
-- Worker tests: 35 across 7 files. CLI tests: 119 across 11 files.
+- Worker tests: 41 across 7 files. CLI tests: 133 across 11 files.
   `pnpm check` and `pnpm build` are green.
 - Implemented: OAuth 2.1 provider (DCR + CIMD), consent page, GitHub/Google
-  sign-in, console sessions, device pairing with browser-binding nonce,
-  `DeviceSession` Durable Object, CLI `connect`/`daemon`/`status`/`logout`,
-  inline audit TUI and JSONL audit log, SolidJS + Tailwind console, and the tool
-  set listed below.
+  sign-in, console sessions, invite-only account gating
+  (`INVITE_ONLY`/`MAX_USERS`/`ADMIN_GITHUB_ID`, `/admin/invites`),
+  device pairing with browser-binding nonce, `DeviceSession` Durable Object
+  (WebSocket hibernation), CLI
+  `connect`/`daemon`/`status`/`logout`, inline audit TUI and JSONL audit log,
+  SolidJS 2 + Tailwind console, and the tool set listed below.
 - GitHub sign-in is verified end to end. Google sign-in is implemented but not
   configured (no Google credentials in `.dev.vars`).
-- Trusted publishing setup is in progress: GitHub `npm` environment, a trusted
-  publisher connection for `@shellbri/cli`, and 2FA-disallow-tokens. The first
-  `vX.Y.Z` workflow release validates the configuration. See
-  `notes/DEPLOYMENT.md` §4.3–4.4.
-- Not built yet: codemode (QuickJS sandbox), PATs for OAuth-less clients,
-  rate limiting, chunked WebSocket envelopes, usage dashboard, OS service
-  install helpers, PTY support, account linking across providers.
+- Trusted publishing is live: tags `v0.1.1`–`v0.1.7` were published by the
+  Publish workflow and `@shellbri/cli@0.1.7` carries SLSA provenance
+  attestations. See `notes/DEPLOYMENT.md` §4.3–4.4.
+- `/device/start` is rate-limited (Cloudflare `DEVICE_START_LIMITER`, 10/min
+  per IP). Not built yet: codemode (QuickJS sandbox), PATs for OAuth-less
+  clients, rate limiting for `/device/poll` and approvals, chunked WebSocket
+  envelopes, usage dashboard, OS service install helpers, PTY support, account
+  linking across providers.
 
 ## Commands
 
-Run from the repository root unless noted.
+Run from the repository root unless noted. On NixOS run commands through the
+dev shell (`nix develop -c <command>`); whether Miniflare's vendored `workerd`
+binary can spawn depends on the environment (nix-ld or a jail exception), not
+on this repo.
 
 ```sh
-npm install
-npm run check          # typecheck + tests for all workspaces
-npm test               # tests only
-npm run typecheck
-npm run build          # protocol, cli, web (worker has no build script)
-npm run dev            # worker dev; predev builds protocol + web
-npm run deploy         # wrangler deploy; predeploy builds protocol + web
+pnpm install
+pnpm check          # typecheck + tests for all workspaces
+pnpm test               # tests only
+pnpm run typecheck
+pnpm run build          # protocol, cli, web (worker has no build script)
+pnpm run dev            # worker dev; predev builds protocol + web
+pnpm run deploy         # wrangler deploy; predeploy builds protocol + web
 ```
 
 Local Worker development:
 
 ```sh
 cd packages/worker
-npx wrangler d1 migrations apply shellbri --local
-npx wrangler dev --var MCP_RESOURCE:http://localhost:8787/mcp
+pnpm exec wrangler d1 migrations apply shellbri --local
+pnpm exec wrangler dev --var MCP_RESOURCE:http://localhost:8787/mcp
 ```
 
 `wrangler.jsonc` currently points `MCP_RESOURCE` at the production origin, so
@@ -68,8 +75,8 @@ not `127.0.0.1`, and register OAuth callbacks for that origin.
 Single test file:
 
 ```sh
-npm test -w @shellbri/cli -- test/config.test.ts
-npm test -w @shellbri/worker -- test/device.test.ts
+pnpm --filter @shellbri/cli test test/config.test.ts
+pnpm --filter @shellbri/worker test test/device.test.ts
 ```
 
 Package inspection and release:
@@ -90,7 +97,7 @@ Regenerate Worker binding types after changing `wrangler.jsonc`:
 
 ```sh
 cd packages/worker
-npx wrangler types --include-runtime=false src/env.d.ts
+pnpm exec wrangler types --include-runtime=false src/env.d.ts
 ```
 
 ## Repository map
@@ -106,11 +113,13 @@ packages/
                             device resolution.
     src/router.ts           All routes except /mcp and OAuth provider routes.
     src/api.ts              Console JSON API and consent API.
+    src/admin.ts            Admin-only invite/user management API (ADMIN_GITHUB_ID).
+    src/invites.ts          Invite tokens, MAX_USERS cap, admin identity checks.
     src/auth.ts             /auth/:provider/callback for MCP consent.
     src/login.ts            Console login start/callback.
     src/providers.ts        GitHub/Google OAuth URLs, token exchange, profiles.
     src/session.ts          Console session cookie + D1 session rows.
-    src/users.ts            Upsert user by provider id.
+    src/users.ts            Upsert user by provider id; invite-gated registration.
     src/devices.ts          Pairing endpoints, device auth, revoke, list.
     src/device-session.ts   DeviceSession Durable Object (WS, heartbeat, calls).
     src/device-runtime.ts   DO stub helpers used by Worker routes/tools.
@@ -123,7 +132,7 @@ packages/
     wrangler.jsonc          Worker config, bindings, production MCP_RESOURCE.
   cli/
     src/index.ts            CLI arg parsing, connect/daemon/logout/status,
-                            TUI/plain/read-only mode selection.
+                            TUI/plain/read-only mode selection, --shell-wrapper.
     src/api.ts              Pairing HTTP client, PKCE, origin normalization.
     src/config.ts           device.json credential store (0600, atomic).
     src/events.ts           Typed daemon event bus and tool-call summaries.
@@ -142,16 +151,16 @@ packages/
   web/
     src/App.tsx             Path-based page switch (no router library);
                             frameless canvas shell for /login, /device,
-                            /authorize, /invite-required; dev-only /lab route.
+                            /authorize, /invite-required; NotFound fallback.
     src/api.ts              fetch wrapper, ApiError, formatting helpers.
     src/lib/                Shared helpers: craft tokens/reduced motion,
                             clipboard feedback, status tone classes.
     src/components/         AppShell, AuthFrame, Logo, Icon, Button, Card,
                             Alert, CodeField, StatusPill, PageHeader, Spinner,
-                            StatusBanner, InviteRequired, RelayVisualizer.
+                            StatusBanner, InviteRequired (+InviteGate),
+                            RelayVisualizer, RollingNumber.
     src/pages/              Landing, Login, Console, DeviceVerify, Consent,
-                            InviteRequiredPage, AdminInvites, Lab (dev-only,
-                            excluded from prod).
+                            InviteRequiredPage, AdminInvites.
     src/styles.css          Tailwind v4 theme with monochrome Stitch tokens,
                             Commissioner/Red Hat Mono fonts, graphite controls.
     public/icon.svg/.png    shellbri logo mark (served for MCP icons too).
@@ -176,12 +185,21 @@ README.md                   Short overview and quick start.
      the verified token and decrypted grant props (`extra.user`), then calls
      the stateless `createMcpHandler(createServer)`.
    - `/oauth/register`, `/oauth/token`, `/.well-known/*` are provider routes.
+     The bare `/.well-known/oauth-protected-resource` path is answered before
+     the provider by the Worker entrypoint (`handleProtectedResourceWellKnown`)
+     because some MCP clients probe it; the provider owns the canonical
+     `/.well-known/oauth-protected-resource/mcp`.
    - Everything else goes to `defaultHandler` → `handleDefaultRequest` in
-     `router.ts`.
-3. `router.ts` handles `/api/*`, `/login/:provider`,
+     `router.ts`. Unmatched `/.well-known/*` paths 404 as plain text so
+     discovery clients never see the SPA.
+3. `router.ts` handles `/api/*` (console, consent, admin), `/invite/:token`
+   (redirect to `/login?invite=...`), `/login/:provider`,
    `/auth/:provider/callback`, `/device/start|poll|revoke|ws`, then falls back
    to `env.ASSETS.fetch` for the SolidJS SPA (`packages/web/dist`, SPA
-   fallback, `run_worker_first: true`).
+   fallback). `run_worker_first` is an array of route prefixes
+   (`/mcp*`, `/oauth/*`, `/.well-known/*`, `/api/*`, `/login/*`, `/auth/*`,
+   `/invite/*`, `/device/*`): static assets bypass the Worker entirely and are
+   served with `public/_headers` rules, everything else hits the Worker.
 
 ### Auth and identity
 
@@ -201,6 +219,25 @@ README.md                   Short overview and quick start.
 - The grant props stored encrypted by the provider are
   `{ id, login, email, provider }` (`userProps` in `auth.ts`). MCP tools read
   them from `authInfo.extra.user`.
+- Invite-only gating (`invites.ts`): when `INVITE_ONLY === "true"`, a new
+  account must present an unused invite token (from `/invite/<token>` or
+  `?invite=` on `/login`); registration failure redirects to
+  `/invite-required?reason=...`. `claimInviteForNewUser` atomically increments
+  `uses` and clears the raw token once `max_uses` is reached; `MAX_USERS`
+  caps total accounts and admins bypass the invite check. Existing users
+  always log in normally.
+- Admin = the instance owner: `isAdminIdentity` requires the GitHub provider
+  and `github_id === ADMIN_GITHUB_ID` (fallback `ADMIN_GITHUB_LOGIN`);
+  `ADMIN_GITHUB_ID` is the durable knob because logins can change. Admin APIs
+  in `admin.ts` list/create/revoke invites and delete users (`/api/admin/*`);
+  deleting a user removes their D1 row and revokes their devices, and the
+  `/mcp` apiHandler re-checks `userExists` on every call so deleted users'
+  tokens get 401 `invalid_token` ("Account access has been revoked.").
+- Server metadata (`createServer`): name/title/version, description,
+  websiteUrl, same-origin icons, `cacheHints` for `server/discover` and
+  `tools/list` (60s, public scope), and `instructions` telling agents to read
+  a project's AGENTS.md before working in it. The provider carries
+  `requiredScopes: MCP_SCOPES` (`["mcp"]`).
 - There is no dev-auth backdoor. Tests insert users/sessions directly into D1.
 
 ### Device pairing and credentials
@@ -209,7 +246,13 @@ README.md                   Short overview and quick start.
   `protocolVersion`, PKCE S256 `code_challenge`) creates a `pairing_codes` row
   and returns `user_code` (`XXXX-XXXX`, alphabet excludes `0/O/1/I`),
   `device_code`, `verification_uri` (`/device?code=...&binding=...`),
-  `expires_in` (600s), `interval` (2s).
+  `expires_in` (600s), `interval` (2s). It is rate-limited by the
+  `DEVICE_START_LIMITER` binding (simple 10 requests/60s per
+  `CF-Connecting-IP`, HTTP 429 `too_many_requests`); `/device/poll` and
+  browser approvals are not rate-limited yet. Expired abandoned pairing rows
+  are pruned on each `/device/start`; poll deletes expired/denied rows.
+  Input validation: name/platform 1–100 chars, `protocolVersion` integer 1–10,
+  `code_challenge` base64url 43–128 chars.
 - The signed-in user opens `/device`; the SPA calls `GET /api/device` and
   `POST /api/device` (approve/deny). The binding nonce must match the row and
   is never logged.
@@ -235,32 +278,44 @@ README.md                   Short overview and quick start.
 - Close codes: 4001 revoked, 4002 replaced, 4003 protocol error, 4004
   heartbeat timeout.
 - `DeviceSession` DO: one per device id; newest socket wins (old socket closed
-  with 4002); heartbeat ping every 25s with 10s pong timeout; up to 32 active
+  with 4002). The DO uses the WebSocket Hibernation API
+  (`setWebSocketAutoResponse` with a `"ping"`/`"pong"` text pair,
+  `acceptWebSocket`, `serializeAttachment`): the CLI daemon sends a plain text
+  `ping` every 30s, Cloudflare's edge answers without waking the DO, and a
+  10s pong timeout makes the daemon terminate the socket. On wake the
+  constructor restores socket/device from the serialized attachment. The DO
+  prunes sockets whose last auto-response ping is older than 75s
+  (`HEARTBEAT_STALE_MS`) whenever `status()`/`callTool()` run; older daemons
+  that never ping are left alone. Up to 32 active
   calls at once plus a 64-call FIFO queue (rejects only when both are full);
-  deadlines start at acceptance with a 15s queue-wait cap, and promoted queued
-  calls forward only their remaining budget; call timeout is
-  `deadlineMs + 5s`; pending/queued calls fail on disconnect, revoke, or
-  replacement; `lastSeenAt` is stored in DO storage and written to
-  `devices.last_seen_at`. Caller-supplied call ids are rejected if already
-  active/queued; `cancelCall(id, reason)` resolves a queued/active call, sends
-  `{type: "cancel", id, reason}`, frees the slot immediately, and records a
-  short-lived tombstone for cancels that race ahead of registration.
-- The DO keeps socket/pending state in memory (not hibernatable). Eviction
-  drops the socket and fails pending calls; the daemon reconnects.
+  deadlines start at acceptance with a 15s queue-wait cap, promoted queued
+  calls forward only their remaining budget, per-call timeouts are clamped to
+  10 minutes, and the call timer fires at `deadlineMs + 5s`; pending/queued
+  calls fail on disconnect, revoke, or replacement; `lastSeenAt` is stored in
+  DO storage and written to `devices.last_seen_at`. Caller-supplied call ids
+  are rejected if already active/queued; `cancelCall(id, reason)` resolves a
+  queued/active call, sends `{type: "cancel", id, reason}`, frees the slot
+  immediately, and records a short-lived tombstone (max 256, 60s TTL) for
+  cancels that race ahead of registration.
 - MCP tool handlers check `ctx.mcpReq.signal` before device resolution and
   forward it through `callDeviceTool`: aborting a modern per-request HTTP call
   or a legacy stateless/connection call invokes the DO's `cancelCall` (kept
   alive with `waitUntil`), and the abort listener is removed in `finally`.
-- CLI daemon (`daemon.ts`): connects with the bearer header, sends `hello`
+- CLI daemon (`daemon.ts`): connects with the bearer header (15s handshake
+  timeout, 32 MiB max payload), sends `hello`
   with `capabilities` (all `LOCAL_TOOLS`, or only read/search/process-inspection
-  tools under `--read-only`), answers `ping`, runs `call` messages, and a wire
+  tools under `--read-only`), answers the JSON `ping` with `{type: "pong", id}`
+  and sends its own plain-text keepalive `ping` every 30s (10s pong timeout,
+  terminate on miss), runs `call` messages, and a wire
   `cancel` invokes `cancelCall(id, reason)` to kill in-flight
-  `exec`/`start_process` and tracked process sessions; reconnects with bounded
-  exponential backoff (1s→30s, jitter). 401 and close codes 4001/4002/4003 are
-  fatal; heartbeat timeout and network errors reconnect. Under `--read-only`,
+  `exec`/`start_process` and tracked process sessions (`callId → sessionId`
+  map capped at 200). Reconnects with bounded
+  exponential backoff (1s→30s, attempts capped at 6, 0.8–1.2 jitter). 401 and close codes 4001/4002/4003 are
+  fatal; heartbeat timeout (4004) and network errors reconnect. Under `--read-only`,
   `exec`, `write`, `edit`, `start_process`, `send_input`, and `stop_process`
   are refused before dispatch with `Tool "<name>" is disabled: daemon is
-  running in read-only mode.` and emitted as `blocked`.
+  running in read-only mode.` and emitted as `blocked`. Per-call `exec`
+  `timeoutMs` is also clamped to the wire call's `deadlineMs`.
 - No chunking yet: frames are single JSON messages; CLI `maxPayload` is
   32 MiB. Large file/command payloads are bounded by tool schemas and
   truncation, not by a chunked envelope.
@@ -338,21 +393,34 @@ listing names/ids. Offline devices return a "start the daemon" message.
 
 - `exec` — shell command via `exec.ts`/`process-sessions.ts`; `yieldTimeMs`
   (default 10s) returns a `sessionId` if still running; `timeoutMs` kill budget
-  (default 30s, max 120s); output spooled to a temp file; bounded result keeps
-  the tail with the exit/timeout/cancel header outside and an
-  `[earlier output truncated; …; full log: <path>]` notice.
+  (default 30s, max 120s); output spooled to a temp file; the exit/timeout/
+  cancel header stays outside the output. Over-budget output keeps both ends:
+  first 400 lines/10 KiB and last 1600 lines/40 KiB (20%/80% of the 2000
+  lines/50 KiB budget) with a
+  `[... N lines omitted; call read_process with sessionId=<id> cursor=<n> to read on ...]`
+  marker between and
+  `[output truncated; showing first X and last Y of N lines; sessionId=<id>; full log: <path>]`
+  at the end. A finished `exec` whose output was truncated is deliberately
+  kept as a process session so `read_process` can page the omitted middle; it
+  expires with the normal session TTL.
 - `start_process`, `read_process`, `send_input`, `stop_process`,
   `list_sessions` — persistent process sessions (`process-sessions.ts`).
   `read_process` uses an opaque cursor; max 32 sessions (oldest finished
   evicted first; clear error when all 32 are running); 2 MiB output cap; spool
-  dir `os.tmpdir()/shellbri-sessions`; 10-minute TTL after exit; stop sends
+  dir `os.tmpdir()/shellbri-sessions`; 60-minute TTL after exit; stop sends
   signal then SIGKILL after 2s grace. `start_process` checks its abort signal
   before spawning and returns `Cancelled: request cancelled.` if cancelled.
 - `read`, `attach_file`, `write`, `edit`, `ls` — `fs-tools.ts`. Paths resolve
   against the primary workspace root, realpath-checked to stay inside workspace
   roots; blocked paths (config dir, `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.kube`,
   `~/.password-store`, `~/.config/gcloud`, `~/.config/shellbri`) and any
-  `device.json` are refused. `read` is 1-based line offset with a `next`
+  `device.json` are refused. `read` accepts either `path` (50 KiB cap) or
+  `files: [{path, offset?, limit?}]` — exactly one of the two, 1–20 files,
+  shared 100 KiB budget with per-file 50 KiB caps; sections render as
+  `==> path <==`, per-file failures stay inline, over-budget files are
+  reported as `[skipped: batch output limit reached; read it separately]`, and
+  the result is `isError` only when every file failed. `offset` is a 1-based
+  line number and the output carries a `next`
   cursor; `write` creates parents, supports `append`, atomic replace preserving
   mode; `edit` takes `edits[]` exact unique non-overlapping replacements
   against the original file and returns a unified diff via `diff`. `write`
@@ -371,8 +439,9 @@ listing names/ids. Offline devices return a "start the daemon" message.
   including `readOnly: true|false`.
 - Shared truncation contract (`truncate.ts`): 2000 lines / 50 KiB, whichever
   first, whole lines except safe oversized single-line handling, with
-  continuation notices (`truncateHead` for read/search; `truncateTail` for
-  `exec` results). Tool errors are `isError: true` results with actionable
+  continuation notices (`truncateHead` for read/search; `exec` composes
+  `truncateHead` + `truncateTail` for head-and-tail output). Tool errors are
+  `isError: true` results with actionable
   text, not protocol errors or stack traces.
 - Local policy (`policy.ts`) is defense-in-depth, not a sandbox: default
   blocked command regexes plus `SHELLBRI_BLOCKED_COMMANDS` (one regex per
@@ -385,24 +454,23 @@ listing names/ids. Offline devices return a "start the daemon" message.
 
 ### Web console
 
-- SolidJS + Tailwind SPA in `packages/web`. `App.tsx` switches on
+- SolidJS 2 + Tailwind SPA in `packages/web` (built with `@solidjs/vite-plugin`).
+  `App.tsx` switches on
   `window.location.pathname`: `/` Landing, `/login` Login, `/console` Console,
   `/device` DeviceVerify, `/authorize` Consent, `/admin/invites` AdminInvites,
-  and `/invite-required` InviteRequiredPage. No client router. `/login`,
+  and `/invite-required` InviteRequiredPage; anything else renders NotFound.
+  No client router. `/login`,
   `/device`, `/authorize`, and `/invite-required` render frameless on the
   `#09090b` canvas (no navbar, no outer Card); auth pages share `AuthFrame`,
-  DeviceVerify and Consent expose `*View` components for Lab, and invite
-  gating uses the composable `InviteGate`/`InviteRequired` components.
+  and invite gating uses the composable `InviteGate`/`InviteRequired`
+  components (both in `components/InviteRequired.tsx`).
 - The monochrome Stitch design system lives in `styles.css`: `@theme` tokens
   for surfaces, ink, status, and typography with Commissioner and Red Hat Mono
   via `@fontsource`; graphite `.btn-graphite` controls; `.sb-fade-in` motion
   and reduced-motion handling. `src/lib/craft.ts` exposes the spring custom
-  properties; `Console.tsx` uses `@kitlangton/rolling-number` for online/paired
-  counts. Copy-to-clipboard feedback is shared via `src/lib/clipboard.ts`.
-- `/lab` is a dev-only route (`import.meta.env.DEV`) rendering DeviceVerify
-  ready/approved/denied/error, Consent pending/loopback, and Landing relay
-  states side by side with `@kitlangton/knobs` spring tuning (dev dependency).
-  It and the knobs panel are excluded from the production bundle.
+  properties; `components/RollingNumber.tsx` wraps `@kitlangton/rolling-number`
+  for Console's online/paired counts. Copy-to-clipboard feedback is shared via
+  `src/lib/clipboard.ts`.
 - `Console.tsx` polls `/api/devices` every 5s, shows the MCP URL, the
   `npx @shellbri/cli connect --url <origin>` command, device status, and
   revoke actions.
@@ -426,6 +494,10 @@ D1 (`packages/worker/migrations/`):
 - `pairing_codes(code_hash, device_code_hash, binding_hash, code_challenge,
   device_name, platform, protocol_version, user_id, approved_at, denied_at,
   claimed_at, expires_at, created_at)`.
+- `invites(token_hash, token, note, max_uses, uses, created_at, expires_at,
+  used_at, used_by_user_id)` — `token_hash` is the id; the raw `token` is kept
+  while the invite is active so the admin console can copy the link and is
+  cleared once exhausted (migration `0003_invites.sql`).
 
 KV `OAUTH_KV`: OAuth provider grants plus `console-login:<state>` records.
 DO storage: `lastSeenAt` per device.
@@ -473,22 +545,24 @@ DO storage: `lastSeenAt` per device.
 10. **Build wiring.** `@shellbri/protocol` is private and built first; the CLI
     build bundles it with esbuild into `dist/index.js`, externalizing runtime
     deps and preserving the shebang and executable bit. The Worker package has
-    no `build` script; root `npm run build` builds protocol, CLI, and web.
+    no `build` script; root `pnpm run build` builds protocol, CLI, and web.
     Worker `predev`, `predeploy`, and `pretest` build protocol and web.
-    `npm run check` runs typecheck then tests, so web build errors surface
+    `pnpm check` runs typecheck then tests, so web build errors surface
     during Worker tests.
 11. **Web routing.** No router library; add a page component and a branch in
     `App.tsx`. API calls go through `api()`; POSTs need the browser's Origin
     header (tests must set it).
 12. **Pairing security.** The browser-binding nonce must stay out of logs;
     codes are single-use and expire in 10 minutes; only hashes are stored.
-    Rate limiting on `/device/start`, `/device/poll`, and approvals is not
-    implemented yet.
+    `/device/start` is rate-limited via the `DEVICE_START_LIMITER` binding
+    (10/60s per IP); `/device/poll` and approvals are not rate-limited yet.
 13. **Newest socket wins.** A second daemon for the same device replaces the
     first (close 4002); the replaced daemon treats it as fatal.
-14. **Errors are values.** Device tool failures return `isError` results with
-    actionable text; DO RPC returns `{ ok, result } | { ok, error }` rather
-    than rejecting for device problems.
+14. **NixOS dev shells.** Miniflare spawns the vendored `workerd` binary, which
+    expects a `/lib64/ld-linux-x86-64.so.2` loader. Whether it loads is an
+    environment concern (nix-ld or a jail exception), not a repo concern; if
+    worker tests fail with `spawn ... workerd ENOENT`, fix the environment
+    rather than adding repo-side binary patching.
 15. **Publishing and versions.** `@shellbri/protocol` is private and bundled
     into `@shellbri/cli`; only `@shellbri/cli` is published. `packages/cli/package.json`
     is the single version source of truth. Releases use one tag `vX.Y.Z`
@@ -504,6 +578,12 @@ DO storage: `lastSeenAt` per device.
 17. **Local dev state.** Apply D1 migrations locally before `wrangler dev`.
     Local D1/KV/DO state lives under `packages/worker/.wrangler/` (gitignored).
     Reset by deleting that directory and re-applying migrations.
+18. **Deleted users lose MCP access immediately.** The `/mcp` apiHandler
+    checks `userExists` per call and returns 401 `invalid_token` for grant
+    props whose user row is gone (admin revoke path in `admin.ts`).
+19. **Errors are values.** Device tool failures return `isError` results with
+    actionable text; DO RPC returns `{ ok, result } | { ok, error }` rather
+    than rejecting for device problems.
 
 ## How to change things
 
@@ -534,7 +614,7 @@ DO storage: `lastSeenAt` per device.
 1. Add a new numbered migration in `packages/worker/migrations/` (do not edit
    applied migrations).
 2. Update queries/types in `packages/worker/src/`.
-3. Apply locally (`npx wrangler d1 migrations apply shellbri --local`) and
+3. Apply locally (`pnpm exec wrangler d1 migrations apply shellbri --local`) and
    remotely when deploying (`--remote`). Tests read the migrations directory
    automatically.
 
@@ -544,7 +624,7 @@ DO storage: `lastSeenAt` per device.
    `packages/web/src/App.tsx`.
 2. Use the shared components (Button, Card, Alert, StatusBanner, etc.) and the existing `api()` wrapper; keep the console
    command text in sync with the published package name (`@shellbri/cli`).
-3. Build with `npm run build -w @shellbri/web` (or root `npm run build`); the
+3. Build with `pnpm --filter @shellbri/web build` (or root `pnpm run build`); the
    Worker serves `packages/web/dist`.
 
 ### Change the CLI
@@ -586,12 +666,12 @@ DO storage: `lastSeenAt` per device.
   secret.
 - Deploy: update `MCP_RESOURCE` in `wrangler.jsonc` if the origin changes,
   apply remote D1 migrations, set OAuth secrets with `wrangler secret put`,
-  then `npm run deploy`. Verify `/api/session`, console sign-in, pairing, and
+  then `pnpm run deploy`. Verify `/api/session`, console sign-in, pairing, and
   an MCP client OAuth flow. Full runbook: `notes/DEPLOYMENT.md` §3.
 
 ## Testing notes
 
-- `npm run check` is the gate: typecheck all workspaces, then tests. Worker
+- `pnpm check` is the gate: typecheck all workspaces, then tests. Worker
   tests run in Miniflare with local D1/KV/DO; CLI tests run in Node.
 - Worker tests do not need real OAuth credentials; fake bindings are in
   `vitest.config.ts`. Do not add a login backdoor to make tests pass; insert
@@ -608,12 +688,10 @@ DO storage: `lastSeenAt` per device.
 - Production GitHub OAuth app callback:
   `https://shellbri.j22.workers.dev/auth/github/callback`; homepage
   `https://shellbri.j22.workers.dev`.
-- npm org `shellbri`; only `@shellbri/cli` is published (manual initial
-  publishes, no provenance). `@shellbri/protocol` is private and bundled into
-  the CLI. The trusted publisher connection for `@shellbri/cli` must use owner
-  `kshg9`, repo `shellbri`, workflow `publish.yml`, environment `npm`; the
-  GitHub `npm` environment must exist. Unvalidated connections expire after 48
-  hours; the first successful workflow publish validates them permanently.
+- npm org `shellbri`; only `@shellbri/cli` is published, through the Publish
+  workflow with SLSA provenance attestations (the v0.1.5+ workflow releases
+  validated the trusted publisher permanently).
+  `@shellbri/protocol` is private and bundled into the CLI.
 - CI (`ci.yml`): `check` job runs typecheck/tests/build/pack. Dependency and
   supply-chain monitoring comes from Dependabot, the Socket GitHub App, and
   GitHub's built-ins — no CI step or secret needed.
@@ -649,7 +727,8 @@ DO storage: `lastSeenAt` per device.
 - Codemode (model-written JS in a QuickJS-like sandbox calling device tools in
   one MCP call) is a planned later slice; do not mix it into tool-core work.
 - PAT support for OAuth-less MCP clients is a P1 idea.
-- Rate limiting for pairing endpoints and approvals is not implemented.
+- Rate limiting covers `/device/start` only (`DEVICE_START_LIMITER`);
+  `/device/poll` and browser approvals are not rate-limited yet.
 - Chunked WebSocket envelopes for large payloads are not implemented; frames
   are bounded by tool schemas and truncation.
 - The JSONL audit log has no rotation or size cap; records are small and
