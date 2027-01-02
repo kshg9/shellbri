@@ -186,7 +186,8 @@ export function createServer({
         "Use these tools to run commands and work with files on paired shellbri devices. " +
         "Pair a machine with the shellbri CLI first; when more than one device is online, " +
         "pass its name or id as the device argument. Prefer read for text and code files; " +
-        "use attach_file sparingly only when the user needs the file itself, such as an image.",
+        "use attach_file sparingly only when the user needs the file itself, such as an image. " +
+        "Before working in a project, read its AGENTS.md if it has one.",
       // Static metadata is identical for all signed-in users; let web-chat clients
       // cache it and keep prompt caches warm.
       cacheHints: {
