@@ -5,6 +5,7 @@ import {
   getProcessSession,
   killProcessSession,
   listSessions,
+  readProcess,
   waitForSessionExit,
   type ProcessSession,
 } from "../src/process-sessions.js";
@@ -64,7 +65,7 @@ describe("exec tool", () => {
       { workspaceRoots: [WORKSPACE], ...defaults }
     );
     const text = joinText(result);
-    expect(text).toContain("[earlier output truncated;");
+    expect(text).toContain("[output truncated;");
     expect(text).toContain("full log:");
     expect(text.length).toBeLessThan(70_000);
   });
@@ -95,13 +96,20 @@ describe("exec tool", () => {
     const lines = text.split("\n");
     expect(lines[0]).toBe("exit: 0");
     expect(text).toContain("line-2099");
-    expect(text).toContain("line-100");
-    expect(text).not.toContain("line-99\n");
+    expect(text).toContain("line-0\n");
+    expect(text).toContain("line-399\n");
+    expect(text).not.toContain("line-400\n");
+    expect(text).toContain("100 lines omitted");
     expect(text).toMatch(
-      /\[earlier output truncated; showing last 2000 of 2100 lines; full log: .+\]$/
+      /\[output truncated; showing first 400 and last 1600 of 2100 lines; sessionId=\S+; full log: .+\]$/
     );
+
+    const sessionId = /sessionId=([A-Za-z0-9-]+)/.exec(text)![1]!;
+    const cursor = Number(/cursor=(\d+)/.exec(text)![1]);
+    const middle = joinText(await readProcess({ sessionId, cursor }));
+    expect(middle).toContain("line-400\n");
     expect(text.indexOf("exit: 0")).toBeLessThan(text.indexOf("line-2099"));
-    expect(text.indexOf("line-2099")).toBeLessThan(text.indexOf("[earlier output truncated;"));
+    expect(text.indexOf("line-2099")).toBeLessThan(text.indexOf("[output truncated;"));
   });
 
   it("returns the true spool tail when output exceeds the 2 MiB in-memory cap", async () => {
@@ -116,9 +124,9 @@ describe("exec tool", () => {
     expect(result.isError).not.toBe(true);
     expect(text).toContain("FINAL-TAIL-MARKER");
     expect(text).toMatch(
-      /\[earlier output truncated; showing last \d+ lines; full log: .+\]$/
+      /\[output truncated; showing first \d+ and last \d+ lines; sessionId=\S+; full log: .+\]$/
     );
-    expect(text).not.toMatch(/showing last \d+ of \d+ lines/);
+    expect(text).not.toMatch(/last \d+ of \d+ lines/);
     expect(text.length).toBeLessThan(70_000);
   });
 
@@ -163,9 +171,9 @@ describe("exec tool", () => {
     expect(pinnedAt).toBeLessThan(yieldTimeMs);
     expect(elapsed).toBeLessThan(yieldTimeMs + 1_000);
     expect(text).toMatch(
-      /\[earlier output truncated; showing last \d+ lines; full log: .+\]$/
+      /\[output truncated; showing first \d+ and last \d+ lines; sessionId=\S+; full log: .+\]$/
     );
-    expect(text).not.toMatch(/showing last \d+ of \d+ lines/);
+    expect(text).not.toMatch(/last \d+ of \d+ lines/);
 
     const sessionId = /sessionId=([A-Za-z0-9-]+)/.exec(text)?.[1];
     const session = sessionId === undefined ? undefined : getProcessSession(sessionId);
