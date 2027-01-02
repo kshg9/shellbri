@@ -75,8 +75,11 @@ function openBrowser(url: string): void {
   }
 }
 
-function printHelp(): void {
-  console.log(`shellbri — connect local machines to your shellbri MCP server
+export const CLI_VERSION: string = packageJson.version;
+
+export function formatHelp(): string {
+  return `shellbri ${CLI_VERSION}
+Connect local machines to your shellbri MCP server.
 
 Usage:
   shellbri connect [--url <origin>] [--name <name>] [--workspace <dir>] [--force] [--no-open] [--no-daemon] [--plain] [--read-only]
@@ -84,6 +87,7 @@ Usage:
   shellbri logout [--url <origin>]
   shellbri status
   shellbri help
+  shellbri --version | -v
 
 Commands:
   connect   Pair a device (or reuse the saved pairing) and keep it connected
@@ -102,10 +106,15 @@ Options:
   --read-only          Block exec and mutating/process-control tools (read/search only)
   --shell-wrapper <c>  Prefix every command, e.g. "nix develop -c" (env: SHELLBRI_SHELL_WRAPPER)
   --debug              Print daemon connection debug logs to stderr
+  --version, -v        Print the CLI version
 
 Environment:
   SHELLBRI_URL   Default server origin (default: http://localhost:8787)
-`);
+`;
+}
+
+function printHelp(): void {
+  console.log(formatHelp());
 }
 
 /** Pairs a new device, stores its credential, and reports where it was saved. */
@@ -353,8 +362,11 @@ function showStatus(): void {
   console.log("Run `shellbri daemon` to connect this device.");
 }
 
-async function main(): Promise<void> {
-  const { command, flags } = parseArgs(process.argv.slice(2));
+export async function runCli(
+  argv: string[],
+  log: (line: string) => void = (line) => console.log(line)
+): Promise<void> {
+  const { command, flags } = parseArgs(argv);
 
   switch (command) {
     case "connect":
@@ -369,10 +381,14 @@ async function main(): Promise<void> {
     case "status":
       showStatus();
       return;
+    case "--version":
+    case "-v":
+      log(CLI_VERSION);
+      return;
     case "help":
     case "--help":
     case "-h":
-      printHelp();
+      log(formatHelp());
       return;
     default:
       printHelp();
@@ -380,8 +396,10 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((error: unknown) => {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(`shellbri: ${message}`);
-  process.exitCode = 1;
-});
+if (!process.env.VITEST) {
+  runCli(process.argv.slice(2)).catch((error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`shellbri: ${message}`);
+    process.exitCode = 1;
+  });
+}
