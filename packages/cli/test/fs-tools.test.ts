@@ -70,6 +70,17 @@ describe("fs tools", () => {
     expect(out).toContain("==> b.txt <==\n2: two");
   });
 
+  it("marks a file skipped when earlier files leave too little budget for its first line", async () => {
+    const big = `${"a".repeat(45_000)}\n`;
+    for (const name of ["a.txt", "b.txt", "c.txt"]) await writeFile({ path: name, content: big }, ctx);
+    const result = await readFile(
+      { files: [{ path: "a.txt" }, { path: "b.txt" }, { path: "c.txt" }] },
+      ctx
+    );
+    expect(text(result)).toContain("==> c.txt <==\n[skipped: batch output limit reached");
+    expect(text(result)).not.toContain("read limit.");
+  });
+
   it("requires exactly one of path or files", async () => {
     expect((await readFile({}, ctx)).isError).toBe(true);
     expect((await readFile({ path: "a", files: [{ path: "b" }] }, ctx)).isError).toBe(true);

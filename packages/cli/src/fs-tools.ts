@@ -230,8 +230,14 @@ export async function readFile(
       sections.push(`==> ${file.path} <==\n[skipped: batch output limit reached; read it separately]`);
       continue;
     }
-    const result = await readOneFile(file, ctx, Math.min(DEFAULT_MAX_BYTES, remaining));
+    const cap = Math.min(DEFAULT_MAX_BYTES, remaining);
+    const result = await readOneFile(file, ctx, cap);
     const body = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+    // A line that only misses because earlier files used the budget is not a file error.
+    if (result.isError && cap < DEFAULT_MAX_BYTES && body.endsWith("read limit.")) {
+      sections.push(`==> ${file.path} <==\n[skipped: batch output limit reached; read it separately]`);
+      continue;
+    }
     if (result.isError) failed++;
     remaining -= Buffer.byteLength(body, "utf8");
     sections.push(`==> ${file.path} <==\n${body}`);
