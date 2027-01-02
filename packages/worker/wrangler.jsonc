@@ -17,8 +17,8 @@
 		// Require single-use expiring invite links for new accounts.
 		"INVITE_ONLY": "true",
 		"MAX_USERS": "60",
-		// GitHub username of the instance owner who can manage invites at /admin/invites.
-		"ADMIN_GITHUB_LOGIN": "kshg9"
+		// Permanent numeric GitHub user ID of the instance owner who can manage invites at /admin/invites.
+		"ADMIN_GITHUB_ID": "142713268"
 	},
 	"kv_namespaces": [
 		{
