@@ -24,6 +24,7 @@ import { resolveWorkspaceRoots } from "./exec.js";
 import { DaemonEventBus } from "./events.js";
 import { AuditTui, attachPlainLog } from "./tui.js";
 import { setShellWrapper } from "./process-sessions.js";
+import packageJson from "../package.json" with { type: "json" };
 
 type Flags = Map<string, string | true>;
 
@@ -206,6 +207,7 @@ async function runDaemon(config: DeviceConfig, flags: Flags): Promise<void> {
   const useTui = process.stdout.isTTY && process.stdin.isTTY && !flags.has("plain");
   let tui: AuditTui | null = null;
   const daemon = new DeviceDaemon(config, {
+    cliVersion: packageJson.version,
     workspaceRoots,
     readOnly,
     debug: flags.has("debug"),
