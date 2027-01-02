@@ -14,6 +14,7 @@ import {
   getConfigInputSchema,
   getMoreResultsInputSchema,
   grepFilesInputSchema,
+  historyInputSchema,
   listDirectoryInputSchema,
   listSessionsInputSchema,
   parsePortalSessionId,
@@ -761,6 +762,22 @@ export function createServer({
       forward(target, "finish_work", {
         ...(input.lockId !== undefined ? { lockId: input.lockId } : {}),
         ...(input.force !== undefined ? { force: input.force } : {}),
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
+  );
+
+  server.registerTool(
+    "history",
+    {
+      title: "Recent portal history",
+      description:
+        "Return the last 20 (max 100) tool calls recorded for this portal from audit.jsonl " +
+        "(time, tool, redacted summary, status, duration) plus the current busy note, with no command output.",
+      inputSchema: historyInputSchema,
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "history", {
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
       }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 

@@ -169,6 +169,16 @@ export const finishWorkSchema = z.object({
     .describe("Clear the busy sign without the lockId. Use this only if the user asks."),
 });
 
+export const historySchema = z.object({
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe("Maximum number of recent records to return (default 20, max 100)."),
+});
+
 export const listSessionsSchema = z.object({});
 
 export const getConfigSchema = z.object({});
@@ -306,6 +316,7 @@ export const listSessionsInputSchema = listSessionsSchema.extend({ device: devic
 export const getConfigInputSchema = getConfigSchema.extend({ device: deviceArg });
 export const startWorkInputSchema = startWorkSchema.extend({ device: deviceArg });
 export const finishWorkInputSchema = finishWorkSchema.extend({ device: deviceArg });
+export const historyInputSchema = historySchema.extend({ device: deviceArg });
 
 export const textContentSchema = z.object({
   type: z.literal("text"),

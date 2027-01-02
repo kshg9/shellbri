@@ -644,6 +644,7 @@ describe("DeviceDaemon events and pause gate", () => {
         "read_process",
         "list_sessions",
         "get_config",
+        "history",
       ])
     );
 

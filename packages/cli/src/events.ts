@@ -141,6 +141,8 @@ export function summarizeToolCall(tool: string, args: unknown): string {
       return stringArg(record, "note") ?? "";
     case "finish_work":
       return record.force === true ? "force" : "";
+    case "history":
+      return typeof record.limit === "number" ? `limit=${record.limit}` : "";
     default:
       return "";
   }

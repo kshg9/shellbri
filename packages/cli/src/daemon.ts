@@ -13,6 +13,7 @@ import {
   getConfigSchema,
   getMoreResultsArgsSchema,
   grepFilesSchema,
+  historySchema,
   listSessionsSchema,
   readProcessSchema,
   sendInputSchema,
@@ -74,6 +75,7 @@ import {
 } from "./policy.js";
 import { portalIdentity } from "./workspace.js";
 import { BusySign } from "./busy.js";
+import { auditLogPath, DEFAULT_HISTORY_LIMIT, readPortalHistory } from "./audit.js";
 import type { DeviceToServerMessage } from "@shellbri/protocol";
 import { z } from "zod";
 
@@ -103,6 +105,7 @@ export const LOCAL_TOOLS = [
   "get_config",
   "start_work",
   "finish_work",
+  "history",
 ] as const;
 
 const READ_ONLY_BLOCKED_SET = new Set<string>(READ_ONLY_BLOCKED_TOOLS);
@@ -143,6 +146,8 @@ export interface DaemonOptions {
   events?: DaemonEventBus;
   /** Optional busy sign instance (primarily for testing custom clocks/TTLs). */
   busy?: BusySign;
+  /** Optional override for the audit.jsonl path used by the history tool. */
+  auditFilePath?: string;
 }
 
 function resultText(result: DeviceToolResult): string {
@@ -272,7 +277,9 @@ export class DeviceDaemon {
   readonly portalId: string;
   readonly portalName: string;
   private readonly config: DeviceConfig;
-  private readonly options: Required<Omit<DaemonOptions, "busy">>;
+  private readonly options: Required<Omit<DaemonOptions, "busy" | "auditFilePath">> & {
+    auditFilePath?: string;
+  };
 
   private socket: WebSocket | null = null;
   private stopped = false;
@@ -310,6 +317,7 @@ export class DeviceDaemon {
       log: options.log ?? defaultLog,
       errorLog: options.errorLog ?? defaultErrorLog,
       events: this.events,
+      ...(options.auditFilePath !== undefined ? { auditFilePath: options.auditFilePath } : {}),
     };
     this.policy = buildPolicy(this.options.workspaceRoots, {
       readOnly: this.options.readOnly,
@@ -924,6 +932,36 @@ export class DeviceDaemon {
           result = finished.ok
             ? textToolResult(finished.message)
             : textToolResult(finished.error, true);
+          break;
+        }
+        case "history": {
+          const parsed = historySchema.safeParse(call.args);
+          if (!parsed.success) {
+            result = invalidArgs(call.tool, parsed.error);
+            break;
+          }
+          const limit = parsed.data.limit ?? DEFAULT_HISTORY_LIMIT;
+          const records = readPortalHistory(
+            this.portalId,
+            limit,
+            this.options.auditFilePath ?? auditLogPath()
+          );
+          const busySnap = this.busy.getSnapshot();
+          const lines: string[] = [
+            busySnap
+              ? `Busy: "${busySnap.note}" (started ${busySnap.ago} ago)`
+              : "Busy: none",
+          ];
+          if (records.length === 0) {
+            lines.push("No recent history for this portal.");
+          } else {
+            lines.push(`Recent history (${records.length}):`);
+            for (const rec of records) {
+              const summary = rec.summary ? ` ${rec.summary}` : "";
+              lines.push(`${rec.timestamp} [${rec.status}] ${rec.tool} (${rec.durationMs}ms)${summary}`);
+            }
+          }
+          result = textToolResult(lines.join("\n"));
           break;
         }
         default:

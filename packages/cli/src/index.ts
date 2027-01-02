@@ -227,7 +227,7 @@ async function runDaemon(
     events,
     ...(useTui ? { log: () => undefined, errorLog: () => undefined } : {}),
   });
-  const detachAudit = attachAuditLog(events);
+  const detachAudit = attachAuditLog(events, { portalId: daemon.portalId });
   let detachPlain: (() => void) | null = null;
 
   let stoppedBySignal = false;

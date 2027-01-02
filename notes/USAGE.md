@@ -7,9 +7,10 @@ Current state: MCP `ping`, `list_devices`, `exec`, process sessions
 (`start_process`, `read_process`, `send_input`, `stop_process`,
 `list_sessions`), filesystem tools (`read`, `attach_file`, `write`, `edit`,
 `ls`), session-based search (`find`, `grep`, `get_more_results`, `stop_search`),
-and `get_config`; OAuth discovery, consent page, GitHub/Google sign-in, a
-SolidJS + Tailwind web console, device pairing, and a `shellbri` CLI that pairs a
-machine and keeps it connected over a WebSocket.
+`get_config`, busy sign (`start_work`, `finish_work`), and `history`; OAuth
+discovery, consent page, GitHub/Google sign-in, a SolidJS + Tailwind web
+console, device pairing, multi-portal connections per device, and a `shellbri`
+CLI that pairs a machine and keeps folders connected over WebSockets.
 
 The deployed instance is at `https://shellbri.j22.workers.dev` (MCP endpoint
 `https://shellbri.j22.workers.dev/mcp`). See `notes/DEPLOYMENT.md` for the full
@@ -63,9 +64,16 @@ Linux `~/.config/shellbri/device.json` (or `$XDG_CONFIG_HOME/shellbri`), macOS
 `~/Library/Application Support/shellbri/device.json`, Windows
 `%APPDATA%\shellbri\device.json`.
 
+After pairing once, you can run `shellbri connect` in several project folders
+at the same time. Each folder connects as its own **portal** (named after the
+folder, keyed by a hash of its full path) without re-pairing or changing other
+portals. Starting a second daemon in the same folder replaces the first; other
+folders stay online. Revoking the device disconnects every portal. The web
+console lists each device's portals with their folder and online status.
+
 After pairing, `connect` keeps the daemon running in the foreground, so the
-device stays online and can run commands. It reconnects automatically with
-backoff; pressing Ctrl+C only takes the device offline.
+portal stays online and can run commands. It reconnects automatically with
+backoff; pressing Ctrl+C only takes that portal offline.
 
 In a terminal, `connect` and `daemon` show an inline audit TUI below the
 current output (no alt-screen, scrollback preserved) using the full terminal
@@ -93,9 +101,9 @@ and freezes the view when you navigate up:
 - `q` or `Ctrl+C` — restore the terminal, close the WebSocket, and exit.
 
 Completed, blocked, and failed calls are also appended as JSONL to
-`<config-dir>/audit.jsonl` (`0o600`) with `timestamp`, `tool`, `summary`,
-`status`, and `durationMs`. Raw args, output, and device credentials are never
-written there. Pass `--plain` (or run without a TTY) to disable the TUI and get
+`<config-dir>/audit.jsonl` (`0o600`) with `timestamp`, `portalId`, `tool`,
+redacted `summary`, `status`, and `durationMs`. Raw args, output, `lockId`, and
+device credentials are never written there. Pass `--plain` (or run without a TTY) to disable the TUI and get
 one-line stdout logs instead. Plain mode prints a startup line with the active
 mode (`read-only` or `read-write`), workspace roots, and audit log path; each
 call line includes the tool name, and blocked/error lines append the result
@@ -104,11 +112,12 @@ sanitized reason under collapsed blocked cards and keeps a `read-only` badge in
 the footer even on narrow layouts.
 
 Pass `--read-only` to `connect` or `daemon` to serve only read/search tools.
-In that mode `exec`, `write`, `edit`, `start_process`, `send_input`, and
-`stop_process` are refused immediately with `Tool "<name>" is disabled: daemon
-is running in read-only mode.` and stay marked `BLOCKED`; `read`, `attach_file`,
-`ls`, `find`, `grep`, `get_more_results`, `stop_search`, `read_process`,
-`list_sessions`, and `get_config` remain available. The `hello` capabilities advertise only the
+In that mode `exec`, `write`, `edit`, `start_process`, `send_input`,
+`stop_process`, `start_work`, and `finish_work` are refused immediately with
+`Tool "<name>" is disabled: daemon is running in read-only mode.` and stay
+marked `BLOCKED`; `read`, `attach_file`, `ls`, `find`, `grep`,
+`get_more_results`, `stop_search`, `read_process`, `list_sessions`,
+`get_config`, and `history` remain available. The `hello` capabilities advertise only the
 allowed tools, `get_config` reports `"readOnly": true`, and the TUI footer shows
 a `read-only` badge. The flag is per run and is not saved in `device.json`;
 pass it to each `connect` or `daemon` invocation (including after
@@ -129,6 +138,7 @@ node packages/cli/dist/index.js daemon --plain         # one-line logs instead o
 node packages/cli/dist/index.js daemon --read-only     # refuse exec and mutating tools
 node packages/cli/dist/index.js daemon --shell-wrapper "nix develop -c"  # run commands in a dev shell
 node packages/cli/dist/index.js status
+node packages/cli/dist/index.js --version              # or -v
 node packages/cli/dist/index.js logout                 # revoke the device and remove credentials
 node packages/cli/dist/index.js connect --force        # pair a new device
 node packages/cli/dist/index.js connect --read-only    # pair and serve read-only
@@ -183,6 +193,18 @@ can call the device tools:
   return a bounded first page plus a `sessionId`; use `get_more_results` to
   page and `stop_search` to cancel. Both binaries must be installed on the
   paired machine.
+- `start_work` / `finish_work` — per-portal busy sign kept in daemon memory.
+  Call `start_work(note)` before changing files to get a `lockId`, pass
+  `lockId` on `write`, `edit`, `exec`, `start_process`, `send_input`, and
+  `stop_process`, and call `finish_work(lockId)` when done (`force: true`
+  clears it without the id when explicitly requested). While busy, `write` and
+  `edit` without the matching `lockId` are refused, commands still run with a
+  warning at the top, and reads/searches are never blocked. The sign expires
+  after 10 minutes idle (never while a matching call is running).
+- `history` — read-only tool returning the last 20 (max 100) `audit.jsonl`
+  records for the portal (time, tool, redacted summary, status, duration) plus
+  the current busy note, with no command output. Works in `--read-only` mode
+  and across daemon restarts.
 
 Local policy is defense-in-depth, not an OS sandbox: file tools stay inside the
 workspace roots and refuse the daemon config dir and common credential dirs
@@ -191,8 +213,10 @@ of catastrophic commands (extend with `SHELLBRI_BLOCKED_COMMANDS`, one regex per
 line). Starting the daemon with `--read-only` additionally blocks all exec and
 mutating/process-control tools at the daemon gate.
 
-Exactly one online device is used automatically, or pass `device` with a name or
-id when several are online. `exec` runs with the daemon user's permissions (not
+Exactly one online portal/device is used automatically, or pass `device` with a
+portal name or id when several are online (duplicate names return an error
+listing candidates). Follow-up calls (`read_process`, `get_more_results`, etc.)
+route back to the portal that started the session automatically. `exec` runs with the daemon user's permissions (not
 sandboxed). File paths are relative to the workspace root you chose at connect
 time and cannot escape it. Output is bounded with truncation notes, and `write`/
 `edit` replace files atomically.

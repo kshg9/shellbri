@@ -51,6 +51,7 @@ describe("MCP tools", () => {
       "get_config",
       "start_work",
       "finish_work",
+      "history",
     ]);
     expect(result.tools[0]?.annotations?.readOnlyHint).toBe(true);
     const exec = result.tools.find((tool) => tool.name === "exec");

@@ -22,10 +22,12 @@ pnpm run deploy:dry-run                             # safe preview
 | Tool input schema, WebSocket messages | `packages/protocol/src/index.ts` |
 | Tool registration and description | `packages/worker/src/index.ts` |
 | Tool dispatch on the machine | `packages/cli/src/daemon.ts` |
+| Busy sign (per-portal lock) | `packages/cli/src/busy.ts` |
+| Audit log, secret redaction, history | `packages/cli/src/audit.ts` |
 | exec, process sessions | `packages/cli/src/exec.ts`, `process-sessions.ts` |
 | File tools, path checks | `packages/cli/src/fs-tools.ts` |
 | find, grep | `packages/cli/src/search-sessions.ts` |
-| Device socket, heartbeat | `packages/worker/src/device-session.ts` |
+| Portal socket, heartbeat | `packages/worker/src/device-session.ts` |
 | Sign-in, pairing, invites | `packages/worker/src/{login,auth,devices,invites}.ts` |
 | Web console | `packages/web/src` |
 
@@ -52,6 +54,8 @@ case in `daemon.ts`.
   describe it as one.
 - Older daemons stay in use after a Worker deploy. A protocol change must not
   break them, or must be called out.
+- Never show `lockId` in errors, history, or logs (only in the `start_work`
+  reply).
 - Never print or commit secrets (`.dev.vars`).
 
 ## Do not

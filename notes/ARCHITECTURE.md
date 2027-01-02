@@ -25,7 +25,7 @@ and executed there. The cloud never runs shell commands itself.
 
 ## Current status
 
-- Worker tests: 41 across 7 files. CLI tests: 133 across 11 files.
+- Worker tests: 45 across 7 files. CLI tests: 141 across 13 files.
   `pnpm check` and `pnpm build` are green.
 - Implemented: OAuth 2.1 provider (DCR + CIMD), consent page, GitHub/Google
   sign-in, console sessions, invite-only account gating
@@ -138,7 +138,9 @@ packages/
     src/api.ts              Pairing HTTP client, PKCE, origin normalization.
     src/config.ts           device.json credential store (0600, atomic).
     src/events.ts           Typed daemon event bus and tool-call summaries.
-    src/audit.ts            JSONL audit log at <config-dir>/audit.jsonl.
+    src/audit.ts            JSONL audit log at <config-dir>/audit.jsonl, secret
+                            redaction, and per-portal history reader.
+    src/busy.ts             In-memory per-portal busy sign (start_work/finish_work).
     src/tui.ts              Inline pi-tui audit TUI and plain logger.
     src/daemon.ts           WebSocket daemon, reconnect, pause gate, tool
                             dispatch, cancellation.
@@ -266,11 +268,15 @@ README.md                   Short overview and quick start.
   rename. The saved origin is bound to the credential; `logout --url` refuses
   a different origin.
 - `GET /device/ws` authenticates `Authorization: Bearer <credential>` in the
-  Worker, strips the header, sets `X-Shellbri-Device-Id`, and forwards to
-  `DEVICE_SESSION.idFromName(device.id)`.
-- Revocation: `POST /device/revoke` (CLI) or console
-  `/api/devices/:id/revoke` / `/api/devices/revoke-all` sets `revoked_at` and
-  calls the DO's `revoke()` to close the socket with code 4001.
+  Worker, validates optional `portalId` and `portalName` query params (or
+  `X-Shellbri-Portal-*` headers), upserts the `portals` table when present,
+  strips the auth header, sets `X-Shellbri-Device-Id` (and portal headers), and
+  forwards to `DEVICE_SESSION.idFromName("<deviceId>:<portalId>")` (or
+  `device.id` for older daemons that send no `portalId`).
+- Revocation: `POST /device/revoke` (CLI), console `/api/devices/:id/revoke`,
+  `/api/devices/revoke-all`, or admin user deletion sets `revoked_at` (or
+  deletes the user) and calls `revoke()` on the legacy DO plus every portal DO
+  for the device to close all sockets with code 4001.
 
 ### Device transport
 
@@ -279,8 +285,10 @@ README.md                   Short overview and quick start.
   `welcome`, `call`, `cancel`, `ping`.
 - Close codes: 4001 revoked, 4002 replaced, 4003 protocol error, 4004
   heartbeat timeout.
-- `DeviceSession` DO: one per device id; newest socket wins (old socket closed
-  with 4002). The DO uses the WebSocket Hibernation API
+- `DeviceSession` DO: one per `(device, portal)` (`<deviceId>:<portalId>`) or
+  per `deviceId` for older daemons without a `portalId`. Newest socket wins for
+  the same folder/portal (old socket closed with 4002); daemons in different
+  folders stay online together. The DO uses the WebSocket Hibernation API
   (`setWebSocketAutoResponse` with a `"ping"`/`"pong"` text pair,
   `acceptWebSocket`, `serializeAttachment`): the CLI daemon sends a plain text
   `ping` every 30s, Cloudflare's edge answers without waking the DO, and a
@@ -347,8 +355,16 @@ README.md                   Short overview and quick start.
   without changing MCP tool output.
 - `audit.ts` subscribes to `tool:start`/`tool:end` and appends one JSONL record
   per completed/blocked/failed call to `<configDir>/audit.jsonl` (`0o600`):
-  `timestamp`, `tool`, `summary`, `status`, `durationMs`. It never stores raw
-  args, output, or credentials.
+  `timestamp`, `portalId`, `tool`, `summary` (redacted via `redactSecrets`),
+  `status`, `durationMs`. It never stores raw args, output, `lockId`, or
+  credentials. `readPortalHistory(portalId, limit)` powers the read-only
+  `history` tool (default 20, max 100) across daemon restarts.
+- `busy.ts` keeps an in-memory per-portal busy sign (`start_work`/`finish_work`):
+  refuses `write`/`edit` without matching `lockId` (status `blocked`), prepends
+  a warning to `exec`/`start_process`/`send_input`/`stop_process` without
+  matching `lockId`, never blocks reads/searches, expires after 10 minutes with
+  no call carrying its `lockId` (never while such a call is in flight), and
+  never emits `lockId` in errors, events, logs, or history.
 - `tui.ts` uses `@earendil-works/pi-tui` `ProcessTerminal` + `TuiMainScreen`
   (inline main-screen renderer, no alt-screen), auto-mounted by `index.ts` when
   stdout/stdin are TTYs and `--plain` is absent, using full terminal height
@@ -388,10 +404,14 @@ README.md                   Short overview and quick start.
 tools: `ping`, `list_devices`. All others resolve a device and forward via
 `callDeviceTool` to the DO, which sends a `call` to the daemon.
 
-Device resolution (`resolveOnlineDevice`): explicit `device` matches id first,
-then exact name (case-insensitive); without it, exactly one online device is
-used; zero or multiple online devices return an actionable `isError` result
-listing names/ids. Offline devices return a "start the daemon" message.
+Target resolution (`resolveOnlineTarget`): follow-up calls carrying a
+portal-scoped `sessionId` (`p--<deviceId>--<portalId>--<rawId>`) route back to
+the originating portal automatically. Otherwise explicit `device` matches
+`<deviceId>:<portalId>`, `portalId`, `deviceId`, or portal/device name
+(case-insensitive); ambiguous matches always error listing all candidates.
+Without `device`, exactly one online portal/device is used; zero or multiple
+online targets return an actionable `isError` result listing names/ids. Offline
+targets return a "start the daemon" message.
 
 - `exec` — shell command via `exec.ts`/`process-sessions.ts`; `yieldTimeMs`
   (default 10s) returns a `sessionId` if still running; `timeoutMs` kill budget
@@ -439,6 +459,13 @@ listing names/ids. Offline devices return a "start the daemon" message.
   max 1000, result cap 1000.
 - `get_config` — non-secret policy JSON from `policy.ts` (`describePolicy`),
   including `readOnly: true|false`.
+- `start_work` / `finish_work` — per-portal in-memory busy sign (`busy.ts`).
+  `start_work(note)` returns a `lockId` (or errors with the current note and
+  elapsed time); `finish_work(lockId?, force?)` clears it. `write`/`edit` and
+  command/process-control tools accept optional `lockId`.
+- `history` — read-only tool returning the last 20 (max 100) `audit.jsonl`
+  records for the portal plus the current busy note, with secrets redacted and
+  no command output. Available in `--read-only` mode.
 - Shared truncation contract (`truncate.ts`): 2000 lines / 50 KiB, whichever
   first, whole lines except safe oversized single-line handling, with
   continuation notices (`truncateHead` for read/search; `exec` composes
@@ -493,6 +520,9 @@ D1 (`packages/worker/migrations/`):
 - `console_sessions(token_hash, user_id, expires_at, created_at)`.
 - `devices(id, user_id, name, platform, token_hash, protocol_version,
   created_at, last_seen_at, revoked_at)`.
+- `portals(device_id, portal_id, name, workspace_root, created_at,
+  last_seen_at)` — composite primary key `(device_id, portal_id)` with
+  `ON DELETE CASCADE` on `devices(id)` (migration `0004_portals.sql`).
 - `pairing_codes(code_hash, device_code_hash, binding_hash, code_challenge,
   device_name, platform, protocol_version, user_id, approved_at, denied_at,
   claimed_at, expires_at, created_at)`.
