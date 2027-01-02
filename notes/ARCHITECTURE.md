@@ -269,14 +269,14 @@ README.md                   Short overview and quick start.
   a different origin.
 - `GET /device/ws` authenticates `Authorization: Bearer <credential>` in the
   Worker, validates optional `portalId` and `portalName` query params (or
-  `X-Shellbri-Portal-*` headers), upserts the `portals` table when present,
-  strips the auth header, sets `X-Shellbri-Device-Id` (and portal headers), and
-  forwards to `DEVICE_SESSION.idFromName("<deviceId>:<portalId>")` (or
-  `device.id` for older daemons that send no `portalId`).
+  `X-Shellbri-Portal-*` headers), strips the auth header, sets
+  `X-Shellbri-Device-Id` (and portal headers), and forwards to the device's
+  single Durable Object `DEVICE_SESSION.idFromName(device.id)`. Nothing about
+  portals is stored in D1.
 - Revocation: `POST /device/revoke` (CLI), console `/api/devices/:id/revoke`,
   `/api/devices/revoke-all`, or admin user deletion sets `revoked_at` (or
-  deletes the user) and calls `revoke()` on the legacy DO plus every portal DO
-  for the device to close all sockets with code 4001.
+  deletes the user) and calls `revoke()` on the device DO to close every open
+  portal and legacy socket with code 4001.
 
 ### Device transport
 
@@ -285,28 +285,34 @@ README.md                   Short overview and quick start.
   `welcome`, `call`, `cancel`, `ping`.
 - Close codes: 4001 revoked, 4002 replaced, 4003 protocol error, 4004
   heartbeat timeout.
-- `DeviceSession` DO: one per `(device, portal)` (`<deviceId>:<portalId>`) or
-  per `deviceId` for older daemons without a `portalId`. Newest socket wins for
-  the same folder/portal (old socket closed with 4002); daemons in different
-  folders stay online together. The DO uses the WebSocket Hibernation API
-  (`setWebSocketAutoResponse` with a `"ping"`/`"pong"` text pair,
+- `DeviceSession` DO: one per `deviceId`. Each portal WebSocket is accepted
+  into the device's DO tagged with `portal:<portalId>` (and older daemons
+  without a `portalId` are tagged `legacy`). The portal list is built directly
+  from the open WebSockets in the DO, so a portal is listed only while
+  connected and disappears when it disconnects. Newest socket wins per portal
+  only (old socket for that same folder/portal closed with 4002); other
+  portals on the device stay connected. The DO uses the WebSocket Hibernation
+  API (`setWebSocketAutoResponse` with a `"ping"`/`"pong"` text pair,
   `acceptWebSocket`, `serializeAttachment`): the CLI daemon sends a plain text
   `ping` every 30s, Cloudflare's edge answers without waking the DO, and a
   10s pong timeout makes the daemon terminate the socket. On wake the
-  constructor restores socket/device from the serialized attachment. The DO
-  prunes sockets whose last auto-response ping is older than 75s
+  constructor rebuilds all per-portal and legacy slots from
+  `ctx.getWebSockets()` and each socket's serialized attachment. The DO prunes
+  sockets whose last auto-response ping is older than 75s
   (`HEARTBEAT_STALE_MS`) whenever `status()`/`callTool()` run; older daemons
-  that never ping are left alone. Up to 32 active
-  calls at once plus a 64-call FIFO queue (rejects only when both are full);
-  deadlines start at acceptance with a 15s queue-wait cap, promoted queued
-  calls forward only their remaining budget, per-call timeouts are clamped to
-  10 minutes, and the call timer fires at `deadlineMs + 5s`; pending/queued
-  calls fail on disconnect, revoke, or replacement; `lastSeenAt` is stored in
-  DO storage and written to `devices.last_seen_at`. Caller-supplied call ids
-  are rejected if already active/queued; `cancelCall(id, reason)` resolves a
-  queued/active call, sends `{type: "cancel", id, reason}`, frees the slot
-  immediately, and records a short-lived tombstone (max 256, 60s TTL) for
-  cancels that race ahead of registration.
+  that never ping are left alone. Call limits and queues are per portal: up to
+  32 active calls at once plus a 64-call FIFO queue per portal (rejects only
+  when both are full for that portal); deadlines start at acceptance with a
+  15s queue-wait cap, promoted queued calls forward only their remaining
+  budget, per-call timeouts are clamped to 10 minutes, and the call timer
+  fires at `deadlineMs + 5s`; pending/queued calls fail only for the portal
+  that disconnects or is replaced (and for all portals on revoke);
+  `lastSeenAt` is stored in DO storage and written to `devices.last_seen_at`.
+  Caller-supplied call ids are rejected if already active/queued;
+  `cancelCall(id, reason)` resolves a queued/active call on its owning portal,
+  sends `{type: "cancel", id, reason}`, frees the slot immediately, and
+  records a short-lived tombstone (max 256, 60s TTL) for cancels that race
+  ahead of registration.
 - MCP tool handlers check `ctx.mcpReq.signal` before device resolution and
   forward it through `callDeviceTool`: aborting a modern per-request HTTP call
   or a legacy stateless/connection call invokes the DO's `cancelCall` (kept
@@ -520,9 +526,9 @@ D1 (`packages/worker/migrations/`):
 - `console_sessions(token_hash, user_id, expires_at, created_at)`.
 - `devices(id, user_id, name, platform, token_hash, protocol_version,
   created_at, last_seen_at, revoked_at)`.
-- `portals(device_id, portal_id, name, workspace_root, created_at,
-  last_seen_at)` — composite primary key `(device_id, portal_id)` with
-  `ON DELETE CASCADE` on `devices(id)` (migration `0004_portals.sql`).
+  (The temporary `portals` table from `0004_portals.sql` is dropped by
+  `0005_drop_portals.sql`; portal presence is tracked solely by open
+  WebSockets in each device's DO.)
 - `pairing_codes(code_hash, device_code_hash, binding_hash, code_challenge,
   device_name, platform, protocol_version, user_id, approved_at, denied_at,
   claimed_at, expires_at, created_at)`.

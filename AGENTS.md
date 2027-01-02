@@ -27,7 +27,7 @@ pnpm run deploy:dry-run                             # safe preview
 | exec, process sessions | `packages/cli/src/exec.ts`, `process-sessions.ts` |
 | File tools, path checks | `packages/cli/src/fs-tools.ts` |
 | find, grep | `packages/cli/src/search-sessions.ts` |
-| Portal socket, heartbeat | `packages/worker/src/device-session.ts` |
+| Device DO (multi-portal sockets), heartbeat | `packages/worker/src/device-session.ts` |
 | Sign-in, pairing, invites | `packages/worker/src/{login,auth,devices,invites}.ts` |
 | Web console | `packages/web/src` |
 

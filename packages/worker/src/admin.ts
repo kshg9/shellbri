@@ -2,7 +2,7 @@
 // Access is gated to the instance owner (ADMIN_GITHUB_ID or ADMIN_GITHUB_LOGIN).
 
 import { notifyDeviceRevoked } from "./device-runtime";
-import { listActiveDevicePortals } from "./devices";
+import { listActiveDeviceIds } from "./devices";
 import { hasValidOrigin, jsonResponse } from "./html";
 import {
   createInvite,
@@ -162,14 +162,10 @@ export async function handleAdminUserRevokeApi(
       400,
     );
   }
-  const devicePortals = await listActiveDevicePortals(env.DB, targetUserId);
+  const deviceIds = await listActiveDeviceIds(env.DB, targetUserId);
   const deleted = await deleteUser(env.DB, targetUserId);
-  if (deleted && devicePortals.length > 0) {
-    await Promise.all(
-      devicePortals.map(({ deviceId, portalIds }) =>
-        notifyDeviceRevoked(env, deviceId, portalIds)
-      )
-    );
+  if (deleted && deviceIds.length > 0) {
+    await Promise.all(deviceIds.map((deviceId) => notifyDeviceRevoked(env, deviceId)));
   }
   return jsonResponse({ ok: true, deleted });
 }

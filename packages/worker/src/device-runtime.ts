@@ -1,63 +1,32 @@
 import { textToolResult, type DeviceToolResult } from "@shellbri/protocol";
 import type { DeviceSession, DeviceStatus } from "./device-session";
 
-/** Durable Object name key: `<deviceId>:<portalId>` for portals, `<deviceId>` for legacy daemons. */
-export function sessionDoKey(deviceId: string, portalId?: string | null): string {
-  return portalId ? `${deviceId}:${portalId}` : deviceId;
-}
-
-function stub(env: Env, doKey: string): DurableObjectStub<DeviceSession> {
-  const id = env.DEVICE_SESSION.idFromName(doKey);
+function stub(env: Env, deviceId: string): DurableObjectStub<DeviceSession> {
+  const id = env.DEVICE_SESSION.idFromName(deviceId);
   return env.DEVICE_SESSION.get(id) as DurableObjectStub<DeviceSession>;
 }
 
-/** Live status of a device or portal, or an offline fallback if the DO is unreachable. */
-export async function getDeviceStatus(
-  env: Env,
-  deviceId: string,
-  portalId?: string | null
-): Promise<DeviceStatus> {
+/** Live status of a device and its connected portals, or an offline fallback if unreachable. */
+export async function getDeviceStatus(env: Env, deviceId: string): Promise<DeviceStatus> {
   try {
-    return await stub(env, sessionDoKey(deviceId, portalId)).status();
+    return await stub(env, deviceId).status();
   } catch {
-    return { online: false, lastSeenAt: null, device: null };
+    return { online: false, lastSeenAt: null, device: null, legacy: null, portals: [] };
   }
 }
 
-/**
- * Tell the device's legacy DO and all of its portal DOs to close their sockets
- * because the credential was revoked. Pass `portalIds` if the caller already
- * queried them (e.g. before cascading user deletion).
- */
-export async function notifyDeviceRevoked(
-  env: Env,
-  deviceId: string,
-  portalIds?: string[]
-): Promise<void> {
-  let ids = portalIds;
-  if (ids === undefined) {
-    try {
-      const result = await env.DB.prepare("SELECT portal_id FROM portals WHERE device_id = ?")
-        .bind(deviceId)
-        .all<{ portal_id: string }>();
-      ids = result.results.map((row) => row.portal_id);
-    } catch {
-      ids = [];
-    }
+/** Tell the device's Durable Object to close all open portal and legacy sockets. */
+export async function notifyDeviceRevoked(env: Env, deviceId: string): Promise<void> {
+  try {
+    await stub(env, deviceId).revoke();
+  } catch {
+    // No live DO is fine; D1's revoked_at stops any future connection.
   }
-  const keys = [deviceId, ...ids.map((portalId) => sessionDoKey(deviceId, portalId))];
-  await Promise.allSettled(
-    keys.map(async (key) => {
-      try {
-        await stub(env, key).revoke();
-      } catch {
-        // No live DO is fine; D1's revoked_at stops any future connection.
-      }
-    })
-  );
 }
 
 export interface CallDeviceToolOptions {
+  /** Target portal id, or null/undefined for a legacy daemon without a portal id. */
+  portalId?: string | null | undefined;
   /** Caller-supplied call id; generated when omitted. */
   id?: string | undefined;
   /** MCP request abort signal; cancels the device call when aborted. */
@@ -67,13 +36,13 @@ export interface CallDeviceToolOptions {
 }
 
 /**
- * Forward a tool call to a live device and wait for its result. The DO reports
- * device failures as an error value, so this never rejects for device problems;
- * it only rejects if the DO itself is unreachable.
+ * Forward a tool call to a live device/portal and wait for its result. The DO
+ * reports device failures as an error value, so this never rejects for device
+ * problems; it only rejects if the DO itself is unreachable.
  */
 export async function callDeviceTool(
   env: Env,
-  doKey: string,
+  deviceId: string,
   tool: string,
   args: unknown,
   timeoutMs: number,
@@ -85,7 +54,7 @@ export async function callDeviceTool(
   }
 
   const callId = options.id ?? crypto.randomUUID();
-  const device = stub(env, doKey);
+  const device = stub(env, deviceId);
   let cancelPromise: Promise<unknown> | undefined;
   const onAbort = (): void => {
     cancelPromise = device.cancelCall(callId, "client cancelled").catch(() => undefined);
@@ -94,7 +63,13 @@ export async function callDeviceTool(
   signal?.addEventListener("abort", onAbort, { once: true });
 
   try {
-    const outcome = (await device.callTool(tool, args, timeoutMs, callId)) as
+    const outcome = (await device.callTool(
+      tool,
+      args,
+      timeoutMs,
+      callId,
+      options.portalId ?? null
+    )) as
       | { ok: true; result: DeviceToolResult }
       | { ok: false; error: string };
     if (cancelPromise !== undefined) await cancelPromise;

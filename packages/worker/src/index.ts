@@ -31,8 +31,8 @@ import {
 } from "@shellbri/protocol";
 import { z } from "zod";
 import { handleDefaultRequest, handleProtectedResourceWellKnown, MCP_SCOPES } from "./router";
-import { callDeviceTool, getDeviceStatus, sessionDoKey } from "./device-runtime";
-import { listDevices, listPortalsForUser, type Device, type Portal } from "./devices";
+import { callDeviceTool, getDeviceStatus } from "./device-runtime";
+import { listDevices, type Device } from "./devices";
 import { userExists, type User } from "./users";
 
 // cloudflare:workers types the env as Cloudflare.Env; at runtime it is our Env
@@ -40,8 +40,6 @@ import { userExists, type User } from "./users";
 const runtimeEnv = env as unknown as Env;
 
 interface ResolvedTarget {
-  /** Durable Object key: `<deviceId>:<portalId>` for portals, `<deviceId>` for legacy daemons. */
-  doKey: string;
   deviceId: string;
   deviceName: string;
   platform: string;
@@ -55,6 +53,10 @@ interface ResolvedTarget {
 
 type ResolveResult = { ok: true; target: ResolvedTarget } | { ok: false; message: string };
 
+function targetCompositeKey(target: ResolvedTarget): string {
+  return target.portalId ? `${target.deviceId}:${target.portalId}` : target.deviceId;
+}
+
 function formatTargetLabel(target: ResolvedTarget): string {
   if (target.portalId !== null) {
     const folder = target.workspaceRoot ? ` (${target.workspaceRoot})` : "";
@@ -63,7 +65,7 @@ function formatTargetLabel(target: ResolvedTarget): string {
   return `${target.deviceName} (${target.deviceId})`;
 }
 
-/** Loads all devices, portals, and live DO statuses for a user. */
+/** Loads all devices and their currently connected portals from each device's DO. */
 async function loadUserTargets(
   env: Env,
   userId: string
@@ -72,55 +74,37 @@ async function loadUserTargets(
   targets: ResolvedTarget[];
   byDevice: Map<string, ResolvedTarget[]>;
 }> {
-  const [devices, allPortals] = await Promise.all([
-    listDevices(env.DB, userId),
-    listPortalsForUser(env.DB, userId),
-  ]);
-  const portalsByDevice = new Map<string, Portal[]>();
-  for (const portal of allPortals) {
-    const list = portalsByDevice.get(portal.deviceId);
-    if (list) list.push(portal);
-    else portalsByDevice.set(portal.deviceId, [portal]);
-  }
+  const devices = await listDevices(env.DB, userId);
 
   const targets: ResolvedTarget[] = [];
   const byDevice = new Map<string, ResolvedTarget[]>();
 
   await Promise.all(
     devices.map(async (device) => {
-      const devicePortals = portalsByDevice.get(device.id) ?? [];
-      const [legacyStatus, portalTargets] = await Promise.all([
-        getDeviceStatus(env, device.id),
-        Promise.all(
-          devicePortals.map(async (portal): Promise<ResolvedTarget> => {
-            const status = await getDeviceStatus(env, device.id, portal.portalId);
-            return {
-              doKey: sessionDoKey(device.id, portal.portalId),
-              deviceId: device.id,
-              deviceName: device.name,
-              platform: device.platform,
-              portalId: portal.portalId,
-              name: portal.name,
-              workspaceRoot: status.device?.workspaceRoots?.[0] || portal.workspaceRoot || null,
-              online: status.online,
-              lastSeenAt: status.lastSeenAt ?? portal.lastSeenAt,
-            };
-          })
-        ),
-      ]);
+      const status = await getDeviceStatus(env, device.id);
+      const lastSeenAt = status.lastSeenAt ?? device.lastSeenAt;
+      const portalTargets: ResolvedTarget[] = status.portals.map((portal) => ({
+        deviceId: device.id,
+        deviceName: device.name,
+        platform: device.platform,
+        portalId: portal.id,
+        name: portal.name,
+        workspaceRoot: portal.workspaceRoot || null,
+        online: true,
+        lastSeenAt,
+      }));
 
       const deviceEntries: ResolvedTarget[] = [...portalTargets];
-      if (legacyStatus.online || portalTargets.length === 0) {
+      if (status.legacy !== null || portalTargets.length === 0) {
         deviceEntries.push({
-          doKey: device.id,
           deviceId: device.id,
           deviceName: device.name,
           platform: device.platform,
           portalId: null,
           name: device.name,
-          workspaceRoot: legacyStatus.device?.workspaceRoots?.[0] ?? null,
-          online: legacyStatus.online,
-          lastSeenAt: legacyStatus.lastSeenAt ?? device.lastSeenAt,
+          workspaceRoot: status.legacy?.workspaceRoots?.[0] ?? null,
+          online: status.legacy !== null,
+          lastSeenAt,
         });
       }
       byDevice.set(device.id, deviceEntries);
@@ -188,14 +172,20 @@ async function resolveOnlineTarget(
         "`shellbri daemon` (or `shellbri connect`), then try again.";
 
   const parsedSession = sessionId ? parsePortalSessionId(sessionId) : null;
-  if (parsedSession) {
+  if (parsedSession && !requested) {
     const sessionTarget = targets.find(
       (t) => t.deviceId === parsedSession.deviceId && t.portalId === parsedSession.portalId
     );
-    if (sessionTarget && !requested) {
-      if (!sessionTarget.online) return { ok: false, message: offlineMessage(sessionTarget) };
-      return { ok: true, target: sessionTarget };
+    if (!sessionTarget) {
+      return {
+        ok: false,
+        message:
+          `Portal [${parsedSession.portalId}] that started this session is offline. ` +
+          "Start the daemon in that folder with `shellbri connect`, then try again.",
+      };
     }
+    if (!sessionTarget.online) return { ok: false, message: offlineMessage(sessionTarget) };
+    return { ok: true, target: sessionTarget };
   }
 
   const pickFromMatches = (matches: ResolvedTarget[], label: string): ResolveResult => {
@@ -233,9 +223,9 @@ async function resolveOnlineTarget(
   if (requested) {
     const trimmed = requested.trim();
 
-    // 1. Exact DO key (`deviceId:portalId`), portal id, or device id.
-    const byDoKey = targets.filter((t) => t.doKey === trimmed);
-    if (byDoKey.length > 0) return pickFromMatches(byDoKey, requested);
+    // 1. Exact composite key (`deviceId:portalId`), portal id, or device id.
+    const byCompositeKey = targets.filter((t) => targetCompositeKey(t) === trimmed);
+    if (byCompositeKey.length > 0) return pickFromMatches(byCompositeKey, requested);
 
     const byPortalId = targets.filter((t) => t.portalId === trimmed);
     if (byPortalId.length > 0) return pickFromMatches(byPortalId, requested);
@@ -344,7 +334,8 @@ export function createServer({
     timeoutMs: number,
     signal?: AbortSignal
   ): Promise<DeviceToolResult> =>
-    callDeviceTool(runtimeEnv, target.doKey, tool, args, timeoutMs, {
+    callDeviceTool(runtimeEnv, target.deviceId, tool, args, timeoutMs, {
+      portalId: target.portalId,
       signal,
       waitUntil: keepAlive,
     });
@@ -420,13 +411,8 @@ export function createServer({
             : "offline (never connected)";
         lines.push(`- ${device.name} [${device.id}] (${device.platform}) — ${deviceState}`);
         for (const portal of portals) {
-          const portalState = portal.online
-            ? "online"
-            : portal.lastSeenAt
-              ? `offline (last seen ${portal.lastSeenAt})`
-              : "offline";
           const folder = portal.workspaceRoot ? ` (${portal.workspaceRoot})` : "";
-          lines.push(`  - ${portal.name} [${portal.portalId}]${folder} — ${portalState}`);
+          lines.push(`  - ${portal.name} [${portal.portalId}]${folder} — online`);
         }
         if (legacy && portals.length > 0 && legacy.online) {
           const folder = legacy.workspaceRoot ? ` (${legacy.workspaceRoot})` : "";

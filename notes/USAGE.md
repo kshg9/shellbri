@@ -68,8 +68,9 @@ After pairing once, you can run `shellbri connect` in several project folders
 at the same time. Each folder connects as its own **portal** (named after the
 folder, keyed by a hash of its full path) without re-pairing or changing other
 portals. Starting a second daemon in the same folder replaces the first; other
-folders stay online. Revoking the device disconnects every portal. The web
-console lists each device's portals with their folder and online status.
+folders stay online. A portal is listed in `list_devices` and the web console
+only while it is connected; stopping the daemon removes it from the list.
+Revoking the device disconnects every portal.
 
 After pairing, `connect` keeps the daemon running in the foreground, so the
 portal stays online and can run commands. It reconnects automatically with

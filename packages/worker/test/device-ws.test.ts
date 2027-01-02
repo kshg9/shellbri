@@ -6,7 +6,8 @@ import { CLOSE_REPLACED, CLOSE_REVOKED, formatPortalSessionId } from "@shellbri/
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "../src/index";
 import { sha256Hex } from "../src/crypto";
-import type { DeviceSession } from "../src/device-session";
+import { DeviceSession } from "../src/device-session";
+import { createSession } from "../src/session";
 import type { User } from "../src/users";
 
 const BASE = "http://localhost:8787";
@@ -921,5 +922,230 @@ describe("device WebSocket transport", () => {
 
     await first.close(1000, "done");
     await second.close(1000, "done");
+  });
+
+  it("lists portals only while connected and stores nothing about portals in D1", async () => {
+    const tableRow = await env.DB.prepare(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'portals'"
+    ).first<{ name: string }>();
+    expect(tableRow).toBeNull();
+
+    const user = await createUser("connected-only-user");
+    const credential = "cred-connected-only";
+    const deviceId = await createDevice(user.id, credential);
+    const jar: Jar = new Map([["shellbri_session", await createSession(env.DB, user.id)]]);
+
+    const alpha = await connectPortal(deviceId, credential, "1111eeee1111eeee", "alpha", "/code/alpha");
+    const beta = await connectPortal(deviceId, credential, "2222ffff2222ffff", "beta", "/code/beta");
+
+    mcpClient = await connectMcpClient(user);
+
+    // Both portals appear while connected in both list_devices and /api/devices.
+    const apiBefore = await request(jar, "/api/devices");
+    const bodyBefore = (await apiBefore.json()) as {
+      devices: Array<{ id: string; online: boolean; portals: Array<{ id: string; name: string }> }>;
+    };
+    expect(bodyBefore.devices[0]?.portals.map((p) => p.name).sort()).toEqual(["alpha", "beta"]);
+
+    // Disconnect alpha; alpha disappears immediately while beta stays listed.
+    await alpha.close(1000, "done");
+
+    const listedAfterAlpha = await mcpClient.callTool({ name: "list_devices", arguments: {} });
+    const listTextAfterAlpha = listedAfterAlpha.content
+      .map((p) => (p.type === "text" ? p.text : ""))
+      .join("\n");
+    expect(listTextAfterAlpha).not.toContain("1111eeee1111eeee");
+    expect(listTextAfterAlpha).not.toContain("/code/alpha");
+    expect(listTextAfterAlpha).toContain("beta");
+    expect(listTextAfterAlpha).toContain("/code/beta");
+
+    const apiAfterAlpha = await request(jar, "/api/devices");
+    const bodyAfterAlpha = (await apiAfterAlpha.json()) as {
+      devices: Array<{ id: string; online: boolean; portals: Array<{ id: string; name: string }> }>;
+    };
+    expect(bodyAfterAlpha.devices[0]?.online).toBe(true);
+    expect(bodyAfterAlpha.devices[0]?.portals.map((p) => p.name)).toEqual(["beta"]);
+
+    // Follow-up session call for disconnected alpha fails rather than routing to beta.
+    const staleSession = formatPortalSessionId(deviceId, "1111eeee1111eeee", "proc-stale");
+    const followUp = await mcpClient.callTool({
+      name: "read_process",
+      arguments: { sessionId: staleSession },
+    });
+    expect(followUp.isError).toBe(true);
+    const followUpText = followUp.content.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+    expect(followUpText).toContain("1111eeee1111eeee");
+    expect(followUpText).toContain("offline");
+
+    // Disconnect beta; device is now offline with no portals listed.
+    await beta.close(1000, "done");
+
+    const listedAfterAll = await mcpClient.callTool({ name: "list_devices", arguments: {} });
+    const listTextAfterAll = listedAfterAll.content
+      .map((p) => (p.type === "text" ? p.text : ""))
+      .join("\n");
+    expect(listTextAfterAll).toContain("offline");
+    expect(listTextAfterAll).not.toContain("beta");
+
+    const apiAfterAll = await request(jar, "/api/devices");
+    const bodyAfterAll = (await apiAfterAll.json()) as {
+      devices: Array<{ id: string; online: boolean; portals: Array<{ id: string; name: string }> }>;
+    };
+    expect(bodyAfterAll.devices[0]?.online).toBe(false);
+    expect(bodyAfterAll.devices[0]?.portals).toEqual([]);
+  });
+
+  it("isolates per-portal call limits, queues, and disconnect failures within one DO", async () => {
+    const user = await createUser("isolation-user");
+    const credential = "cred-isolation";
+    const deviceId = await createDevice(user.id, credential);
+
+    const alpha = await connectPortal(deviceId, credential, "aaaa3333aaaa3333", "alpha", "/code/alpha");
+    const beta = await connectPortal(deviceId, credential, "bbbb4444bbbb4444", "beta", "/code/beta");
+
+    const stub = env.DEVICE_SESSION.get(
+      env.DEVICE_SESSION.idFromName(deviceId)
+    ) as DurableObjectStub<DeviceSession>;
+
+    // Fill alpha's 32 active + 64 queued slots (96 calls).
+    const alphaCalls = Array.from({ length: 96 }, (_, i) =>
+      stub.callTool("exec", { command: `echo ${i}` }, 30_000, `alpha-${i}`, "aaaa3333aaaa3333")
+    );
+    // Drain the 32 active frames on alpha so the queue is populated.
+    for (let i = 0; i < 32; i++) {
+      await alpha.until("call");
+    }
+
+    // 97th call to alpha is rejected because alpha's queue is full.
+    const alphaOverflow = await stub.callTool(
+      "exec",
+      { command: "echo overflow" },
+      30_000,
+      "alpha-overflow",
+      "aaaa3333aaaa3333"
+    );
+    expect(alphaOverflow).toEqual({
+      ok: false,
+      error: "Device is busy with too many pending calls.",
+    });
+
+    // Meanwhile, beta has its own limit and queue and accepts calls immediately.
+    const betaCall = stub.callTool("exec", { command: "echo beta" }, 30_000, "beta-1", "bbbb4444bbbb4444");
+    const betaFrame = await beta.until("call");
+    expect(betaFrame.id).toBe("beta-1");
+
+    // Disconnecting alpha fails all of alpha's pending & queued calls, but leaves beta untouched.
+    await alpha.close(1000, "alpha gone");
+    const alphaResults = await Promise.all(alphaCalls);
+    expect(alphaResults.every((r) => !r.ok && r.error.includes("Device disconnected"))).toBe(true);
+
+    // Beta's in-flight call still succeeds normally.
+    beta.send({
+      type: "result",
+      id: betaFrame.id,
+      ok: true,
+      result: { content: [{ type: "text", text: "beta-ok" }] },
+    });
+    expect(await betaCall).toEqual({
+      ok: true,
+      result: { content: [{ type: "text", text: "beta-ok" }] },
+    });
+
+    await beta.close(1000, "done");
+  });
+
+  it("rebuilds per-portal and legacy socket state after hibernation", async () => {
+    const user = await createUser("hibernate-user");
+    const credential = "cred-hibernate";
+    const deviceId = await createDevice(user.id, credential);
+
+    const alpha = await connectPortal(deviceId, credential, "aaaa5555aaaa5555", "alpha", "/code/alpha");
+    const beta = await connectPortal(deviceId, credential, "bbbb6666bbbb6666", "beta", "/code/beta");
+    const legacy = await FakeDevice.connect(credential);
+    legacy.send({
+      type: "hello",
+      protocolVersion: 1,
+      deviceId,
+      name: "workstation",
+      platform: "linux-x64",
+      arch: "x64",
+      cliVersion: "0.1.0",
+      workspaceRoots: ["/legacy"],
+      capabilities: ["exec"],
+    });
+    expect(await legacy.until("welcome")).toMatchObject({ type: "welcome" });
+
+    const stub = env.DEVICE_SESSION.get(
+      env.DEVICE_SESSION.idFromName(deviceId)
+    ) as DurableObjectStub<DeviceSession>;
+
+    await runInDurableObject(stub, async (_instance, state) => {
+      // Sockets are tagged per portal (and legacy) inside the single device DO.
+      expect(state.getWebSockets()).toHaveLength(3);
+      expect(state.getWebSockets("portal:aaaa5555aaaa5555")).toHaveLength(1);
+      expect(state.getWebSockets("portal:bbbb6666bbbb6666")).toHaveLength(1);
+      expect(state.getWebSockets("legacy")).toHaveLength(1);
+
+      // Constructing a fresh DeviceSession simulates waking from hibernation.
+      const rebuilt = new DeviceSession(state, env as unknown as Env);
+      const status = await rebuilt.status();
+      expect(status.online).toBe(true);
+      expect(status.legacy?.workspaceRoots).toEqual(["/legacy"]);
+      expect(
+        status.portals.map((p) => ({ id: p.id, name: p.name, root: p.workspaceRoot })).sort((a, b) =>
+          a.id.localeCompare(b.id)
+        )
+      ).toEqual([
+        { id: "aaaa5555aaaa5555", name: "alpha", root: "/code/alpha" },
+        { id: "bbbb6666bbbb6666", name: "beta", root: "/code/beta" },
+      ]);
+
+      // Verify calls route through the rebuilt slots and resolve via webSocketMessage.
+      const alphaCall = rebuilt.callTool(
+        "exec",
+        { command: "pwd" },
+        5_000,
+        "hib-alpha",
+        "aaaa5555aaaa5555"
+      );
+      const alphaServerWs = state.getWebSockets("portal:aaaa5555aaaa5555")[0]!;
+      await rebuilt.webSocketMessage(
+        alphaServerWs,
+        JSON.stringify({
+          type: "result",
+          id: "hib-alpha",
+          ok: true,
+          result: { content: [{ type: "text", text: "/code/alpha" }] },
+        })
+      );
+      expect(await alphaCall).toEqual({
+        ok: true,
+        result: { content: [{ type: "text", text: "/code/alpha" }] },
+      });
+
+      const legacyCall = rebuilt.callTool("exec", { command: "pwd" }, 5_000, "hib-legacy", null);
+      const legacyServerWs = state.getWebSockets("legacy")[0]!;
+      await rebuilt.webSocketMessage(
+        legacyServerWs,
+        JSON.stringify({
+          type: "result",
+          id: "hib-legacy",
+          ok: true,
+          result: { content: [{ type: "text", text: "/legacy" }] },
+        })
+      );
+      expect(await legacyCall).toEqual({
+        ok: true,
+        result: { content: [{ type: "text", text: "/legacy" }] },
+      });
+    });
+
+    // Verify each client socket received the exact call frame sent by the rebuilt DO.
+    expect((await alpha.until("call")).id).toBe("hib-alpha");
+    expect((await legacy.until("call")).id).toBe("hib-legacy");
+
+    await alpha.close(1000, "done");
+    await beta.close(1000, "done");
+    await legacy.close(1000, "done");
   });
 });
