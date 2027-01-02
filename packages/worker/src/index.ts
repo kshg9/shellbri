@@ -669,6 +669,7 @@ export function createServer({
         sessionId: input.sessionId,
         ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
         ...(input.waitMs !== undefined ? { waitMs: input.waitMs } : {}),
+        ...(input.lockId !== undefined ? { lockId: input.lockId } : {}),
       }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal, input.sessionId)
   );
 

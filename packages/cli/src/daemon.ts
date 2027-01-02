@@ -851,7 +851,14 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await readProcess(parsed.data);
+          // Never blocked or warned; passing the lockId keeps the busy sign alive
+          // while a long job is only being watched.
+          const guard = this.busy.beginCall(parsed.data.lockId);
+          try {
+            result = await readProcess(parsed.data);
+          } finally {
+            guard.release();
+          }
           break;
         }
         case "send_input": {

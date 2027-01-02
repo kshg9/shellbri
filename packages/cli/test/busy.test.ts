@@ -190,6 +190,23 @@ describe("DeviceDaemon busy sign integration", () => {
     return { workspace, callTool, starts, ends };
   }
 
+  it("keeps the sign alive while the holder only watches a process", async () => {
+    let now = 1_000_000;
+    const busy = new BusySign({ now: () => now });
+    const { callTool } = await startHarness(busy);
+    const started = busy.startWork("long build");
+    if (!started.ok) throw new Error("expected start");
+    const proc = await callTool("start_process", { command: "sleep 30", lockId: started.lockId });
+    const sessionId = /session (\S+) /.exec(resultText(proc))![1]!;
+
+    for (let i = 0; i < 3; i++) {
+      now += DEFAULT_BUSY_TTL_MS - 1;
+      await callTool("read_process", { sessionId, lockId: started.lockId });
+    }
+    expect(busy.getSnapshot()?.note).toBe("long build");
+    await callTool("stop_process", { sessionId, lockId: started.lockId });
+  });
+
   it("refuses writes, warns commands, allows reads, hides lockId from events, and expires cleanly", async () => {
     let now = 5_000_000;
     const busy = new BusySign({ ttlMs: DEFAULT_BUSY_TTL_MS, now: () => now });

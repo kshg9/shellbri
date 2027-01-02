@@ -118,6 +118,7 @@ export const startProcessSchema = z.object({
 
 export const readProcessSchema = z.object({
   sessionId: z.string().min(1).describe("Process session id returned by start_process or exec."),
+  lockId: lockIdArg,
   cursor: z
     .number()
     .int()
