@@ -70,6 +70,7 @@ import {
   describePolicy,
   type Policy,
 } from "./policy.js";
+import { portalIdentity } from "./workspace.js";
 import type { DeviceToServerMessage } from "@shellbri/protocol";
 import { z } from "zod";
 
@@ -203,11 +204,13 @@ function classifyResult(result: DeviceToolResult, text: string): ToolStatus {
   return isBlockedMessage(text) ? "blocked" : "error";
 }
 
-function wsUrl(origin: string): string {
+function wsUrl(origin: string, portalId?: string, portalName?: string): string {
   const url = new URL(origin);
   url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
   url.pathname = "/device/ws";
   url.search = "";
+  if (portalId) url.searchParams.set("portalId", portalId);
+  if (portalName) url.searchParams.set("portalName", portalName);
   url.hash = "";
   return url.toString();
 }
@@ -219,6 +222,8 @@ function wsUrl(origin: string): string {
  */
 export class DeviceDaemon {
   readonly events: DaemonEventBus;
+  readonly portalId: string;
+  readonly portalName: string;
   private readonly config: DeviceConfig;
   private readonly options: Required<DaemonOptions>;
 
@@ -261,6 +266,9 @@ export class DeviceDaemon {
     this.policy = buildPolicy(this.options.workspaceRoots, {
       readOnly: this.options.readOnly,
     });
+    const identity = portalIdentity(this.options.workspaceRoots[0] ?? process.cwd());
+    this.portalId = identity.portalId;
+    this.portalName = identity.portalName;
     this.log = this.options.log;
     this.errorLog = this.options.errorLog;
     this.debug = this.options.debug
@@ -327,6 +335,8 @@ export class DeviceDaemon {
       workspaceRoots: this.options.workspaceRoots,
       blockedPaths: this.policy.blockedPaths,
       blockedCommands: this.policy.blockedCommands,
+      deviceId: this.config.deviceId,
+      portalId: this.portalId,
       ...(onDiff ? { onDiff } : {}),
     };
   }
@@ -382,7 +392,7 @@ export class DeviceDaemon {
         return;
       }
 
-      const ws = new WebSocket(wsUrl(this.config.origin), {
+      const ws = new WebSocket(wsUrl(this.config.origin, this.portalId, this.portalName), {
         headers: { Authorization: `Bearer ${this.config.credential}` },
         handshakeTimeout: HANDSHAKE_TIMEOUT_MS,
         maxPayload: 32 * 1024 * 1024,
@@ -405,6 +415,8 @@ export class DeviceDaemon {
           protocolVersion: PROTOCOL_VERSION,
           deviceId: this.config.deviceId,
           name: this.config.name,
+          portalId: this.portalId,
+          portalName: this.portalName,
           platform: this.config.platform,
           arch: process.arch,
           cliVersion: this.options.cliVersion ?? "0.1.0",
@@ -448,7 +460,7 @@ export class DeviceDaemon {
         } else if (code === CLOSE_REPLACED) {
           settle({
             fatal: true,
-            message: "Another daemon connected with this device credential. Stop the other process and try again.",
+            message: "Another daemon connected for this folder. Stop the other process and try again.",
           });
         } else if (code === CLOSE_PROTOCOL_ERROR) {
           settle({ fatal: true, message: `Server rejected the connection: ${reason}` });
@@ -645,6 +657,8 @@ export class DeviceDaemon {
               getCancelReason: () => this.cancelReasons.get(call.id),
               blockedCommands: this.policy.blockedCommands,
               onOutput: onLiveOutput,
+              deviceId: this.config.deviceId,
+              portalId: this.portalId,
             }
           );
           break;
@@ -842,9 +856,9 @@ export class DeviceDaemon {
     const text = resultText(result);
     const match =
       tool === EXEC_TOOL_NAME
-        ? /sessionId=([A-Za-z0-9-]+)/.exec(text)
+        ? /sessionId=([A-Za-z0-9_-]+)/.exec(text)
         : tool === "start_process"
-          ? /Started process session ([A-Za-z0-9-]+)/.exec(text)
+          ? /Started process session ([A-Za-z0-9_-]+)/.exec(text)
           : null;
     const sessionId = match?.[1];
     if (sessionId === undefined) return;

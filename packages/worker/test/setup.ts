@@ -10,6 +10,7 @@ beforeEach(async () => {
   // Miniflare keeps local D1 state between tests in a file, so start each test
   // with empty application tables.
   await env.DB.prepare("DELETE FROM pairing_codes").run();
+  await env.DB.prepare("DELETE FROM portals").run();
   await env.DB.prepare("DELETE FROM devices").run();
   await env.DB.prepare("DELETE FROM console_sessions").run();
   await env.DB.prepare("DELETE FROM invites").run();

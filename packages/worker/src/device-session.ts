@@ -22,6 +22,8 @@ const CANCELLED_TOMBSTONE_TTL_MS = 60_000;
 
 interface SocketAttachment {
   deviceId: string;
+  portalId: string | null;
+  portalName: string | null;
   device: HelloMessage | null;
 }
 
@@ -91,6 +93,8 @@ export class DeviceSession extends DurableObject<Env> {
   private socket: WebSocket | null = null;
   private device: HelloMessage | null = null;
   private deviceId: string | null = null;
+  private portalId: string | null = null;
+  private portalName: string | null = null;
   private lastSeenAt: string | null = null;
   private readonly pending = new Map<string, CallEntry>();
   private readonly queue: CallEntry[] = [];
@@ -106,6 +110,8 @@ export class DeviceSession extends DurableObject<Env> {
       const attachment = live.deserializeAttachment() as SocketAttachment | null;
       this.socket = live;
       this.deviceId = attachment?.deviceId ?? null;
+      this.portalId = attachment?.portalId ?? null;
+      this.portalName = attachment?.portalName ?? null;
       this.device = attachment?.device ?? null;
     }
   }
@@ -121,7 +127,20 @@ export class DeviceSession extends DurableObject<Env> {
     if (!deviceId) {
       return new Response("Missing device id.\n", { status: 400 });
     }
+    const rawPortalId = request.headers.get("X-Shellbri-Portal-Id");
+    const rawPortalName = request.headers.get("X-Shellbri-Portal-Name");
+    const portalId = rawPortalId ? rawPortalId.trim() : null;
+    let portalName: string | null = null;
+    if (rawPortalName) {
+      try {
+        portalName = decodeURIComponent(rawPortalName);
+      } catch {
+        portalName = rawPortalName;
+      }
+    }
     this.deviceId = deviceId;
+    this.portalId = portalId;
+    this.portalName = portalName;
 
     // Newest socket wins: close any previous connection before accepting.
     if (this.socket) {
@@ -132,7 +151,12 @@ export class DeviceSession extends DurableObject<Env> {
     const client = pair[0];
     const server = pair[1];
     this.ctx.acceptWebSocket(server);
-    server.serializeAttachment({ deviceId, device: null } satisfies SocketAttachment);
+    server.serializeAttachment({
+      deviceId,
+      portalId,
+      portalName,
+      device: null,
+    } satisfies SocketAttachment);
     this.socket = server;
 
     return new Response(null, { status: 101, webSocket: client });
@@ -374,14 +398,30 @@ export class DeviceSession extends DurableObject<Env> {
           this.closeSocket(CLOSE_PROTOCOL_ERROR, "Device id mismatch");
           return;
         }
+        if (this.portalId !== null && message.portalId !== this.portalId) {
+          this.closeSocket(CLOSE_PROTOCOL_ERROR, "Portal id mismatch");
+          return;
+        }
+        if (this.portalId === null && message.portalId !== undefined) {
+          this.closeSocket(CLOSE_PROTOCOL_ERROR, "Unexpected portal id");
+          return;
+        }
+        const resolvedPortalName = message.portalName ?? this.portalName;
+        this.portalName = resolvedPortalName;
         this.device = message;
         socket.serializeAttachment({
           deviceId: this.deviceId ?? message.deviceId,
+          portalId: this.portalId,
+          portalName: resolvedPortalName,
           device: message,
         } satisfies SocketAttachment);
         const now = new Date().toISOString();
         this.lastSeenAt = now;
-        void this.recordSeen(now).catch(() => {});
+        try {
+          await this.recordHello(now, message.workspaceRoots[0] ?? "");
+        } catch {
+          // Best-effort D1 update; never fail the handshake.
+        }
         this.send({
           type: "welcome",
           protocolVersion: PROTOCOL_VERSION,
@@ -477,12 +517,42 @@ export class DeviceSession extends DurableObject<Env> {
     this.queue.length = 0;
   }
 
+  private async recordHello(iso: string, workspaceRoot: string): Promise<void> {
+    await this.recordSeen(iso);
+    if (this.deviceId && this.portalId) {
+      await this.env.DB.prepare(
+        `INSERT INTO portals (device_id, portal_id, name, workspace_root, created_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT (device_id, portal_id) DO UPDATE
+           SET name = excluded.name,
+               workspace_root = excluded.workspace_root,
+               last_seen_at = excluded.last_seen_at`
+      )
+        .bind(
+          this.deviceId,
+          this.portalId,
+          this.portalName ?? this.portalId,
+          workspaceRoot,
+          iso,
+          iso
+        )
+        .run();
+    }
+  }
+
   private async recordSeen(iso: string): Promise<void> {
     await this.ctx.storage.put("lastSeenAt", iso);
     if (this.deviceId) {
       await this.env.DB.prepare("UPDATE devices SET last_seen_at = ? WHERE id = ?")
         .bind(iso, this.deviceId)
         .run();
+      if (this.portalId) {
+        await this.env.DB.prepare(
+          "UPDATE portals SET last_seen_at = ? WHERE device_id = ? AND portal_id = ?"
+        )
+          .bind(iso, this.deviceId, this.portalId)
+          .run();
+      }
     }
   }
 }

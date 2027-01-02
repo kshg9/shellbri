@@ -1,7 +1,7 @@
-import { CLI_CLIENT_ID } from "@shellbri/protocol";
+import { CLI_CLIENT_ID, PORTAL_ID_REGEX } from "@shellbri/protocol";
 import { randomToken, sha256Base64Url, sha256Hex } from "./crypto";
 import { jsonResponse, readJsonObject } from "./html";
-import { notifyDeviceRevoked } from "./device-runtime";
+import { notifyDeviceRevoked, sessionDoKey } from "./device-runtime";
 
 // No 0/O/1/I, so codes are easy to read out loud.
 const USER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -14,6 +14,15 @@ export interface Device {
   name: string;
   platform: string;
   protocolVersion: number;
+  createdAt: string;
+  lastSeenAt: string | null;
+}
+
+export interface Portal {
+  deviceId: string;
+  portalId: string;
+  name: string;
+  workspaceRoot: string;
   createdAt: string;
   lastSeenAt: string | null;
 }
@@ -386,9 +395,10 @@ export async function authenticateDevice(
 }
 
 /**
- * GET /device/ws: authenticate the daemon's credential, then hand the WebSocket
- * upgrade to the device's Durable Object. The credential itself never reaches
- * the DO or appears in a URL.
+ * GET /device/ws: authenticate the daemon's credential, validate optional
+ * portal metadata, then hand the WebSocket upgrade to the (device, portal)
+ * Durable Object (or the legacy device Durable Object when no portal id is
+ * sent). The credential itself never reaches the DO or appears in a URL.
  */
 export async function handleDeviceWebSocket(request: Request, env: Env): Promise<Response> {
   const upgrade = request.headers.get("Upgrade");
@@ -401,12 +411,53 @@ export async function handleDeviceWebSocket(request: Request, env: Env): Promise
     return apiError("invalid_token", "Unknown or revoked device credential.", 401);
   }
 
+  const url = new URL(request.url);
+  const rawPortalId = url.searchParams.get("portalId") ?? request.headers.get("X-Shellbri-Portal-Id");
+  const rawPortalName =
+    url.searchParams.get("portalName") ?? request.headers.get("X-Shellbri-Portal-Name");
+
+  let portalId: string | null = null;
+  let portalName: string | null = null;
+
+  if (rawPortalId !== null) {
+    const trimmedId = rawPortalId.trim();
+    if (!PORTAL_ID_REGEX.test(trimmedId)) {
+      return apiError(
+        "invalid_request",
+        "portalId must be 1-64 alphanumeric or hyphen characters."
+      );
+    }
+    const trimmedName = rawPortalName !== null ? rawPortalName.trim() : "";
+    if (trimmedName.length < 1 || trimmedName.length > 100) {
+      return apiError("invalid_request", "portalName must be 1-100 characters.");
+    }
+    portalId = trimmedId;
+    portalName = trimmedName;
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      `INSERT INTO portals (device_id, portal_id, name, workspace_root, created_at)
+       VALUES (?, ?, ?, '', ?)
+       ON CONFLICT (device_id, portal_id) DO UPDATE SET name = excluded.name`
+    )
+      .bind(device.id, portalId, portalName, now)
+      .run();
+  } else if (rawPortalName !== null) {
+    return apiError("invalid_request", "portalName requires portalId.");
+  }
+
   const headers = new Headers(request.headers);
   headers.set("X-Shellbri-Device-Id", device.id);
+  if (portalId !== null && portalName !== null) {
+    headers.set("X-Shellbri-Portal-Id", portalId);
+    headers.set("X-Shellbri-Portal-Name", encodeURIComponent(portalName));
+  } else {
+    headers.delete("X-Shellbri-Portal-Id");
+    headers.delete("X-Shellbri-Portal-Name");
+  }
   headers.delete("Authorization");
   const forwarded = new Request(request, { headers });
 
-  const id = env.DEVICE_SESSION.idFromName(device.id);
+  const id = env.DEVICE_SESSION.idFromName(sessionDoKey(device.id, portalId));
   return env.DEVICE_SESSION.get(id).fetch(forwarded);
 }
 
@@ -492,4 +543,51 @@ export async function listActiveDeviceIds(db: D1Database, userId: string): Promi
     .bind(userId)
     .all<{ id: string }>();
   return result.results.map((row) => row.id);
+}
+
+/** Portals registered under the given device ids, ordered by creation time. */
+export async function listPortalsForUser(db: D1Database, userId: string): Promise<Portal[]> {
+  const result = await db
+    .prepare(
+      `SELECT p.device_id, p.portal_id, p.name, p.workspace_root, p.created_at, p.last_seen_at
+         FROM portals p
+         JOIN devices d ON d.id = p.device_id
+        WHERE d.user_id = ? AND d.revoked_at IS NULL
+        ORDER BY p.created_at ASC`
+    )
+    .bind(userId)
+    .all<{
+      device_id: string;
+      portal_id: string;
+      name: string;
+      workspace_root: string;
+      created_at: string;
+      last_seen_at: string | null;
+    }>();
+
+  return result.results.map((row) => ({
+    deviceId: row.device_id,
+    portalId: row.portal_id,
+    name: row.name,
+    workspaceRoot: row.workspace_root,
+    createdAt: row.created_at,
+    lastSeenAt: row.last_seen_at,
+  }));
+}
+
+/** Active devices and their portal ids for a user (used before cascading delete). */
+export async function listActiveDevicePortals(
+  db: D1Database,
+  userId: string
+): Promise<Array<{ deviceId: string; portalIds: string[] }>> {
+  const [deviceIds, portals] = await Promise.all([
+    listActiveDeviceIds(db, userId),
+    listPortalsForUser(db, userId),
+  ]);
+  const byDevice = new Map<string, string[]>();
+  for (const id of deviceIds) byDevice.set(id, []);
+  for (const portal of portals) {
+    byDevice.get(portal.deviceId)?.push(portal.portalId);
+  }
+  return Array.from(byDevice.entries()).map(([deviceId, portalIds]) => ({ deviceId, portalIds }));
 }

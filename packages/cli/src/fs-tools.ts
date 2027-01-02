@@ -74,6 +74,9 @@ async function withPathLock<T>(key: string, run: () => Promise<T>): Promise<T> {
 
 export interface FsToolContext {
   workspaceRoots: string[];
+  /** Device and portal ids, used to tag generated session ids for portal routing. */
+  deviceId?: string;
+  portalId?: string;
   /** Directories blocked by local policy (config dir, credential dirs). */
   blockedPaths?: string[];
   /** Regex patterns blocked for exec/start_process. */

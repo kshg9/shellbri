@@ -6,6 +6,7 @@ import path from "node:path";
 import { z } from "zod";
 import {
   findPathsSchema,
+  formatPortalSessionId,
   grepFilesSchema,
   textToolResult,
   type DeviceToolResult,
@@ -57,10 +58,16 @@ function pruneSessions(now: number): void {
 function registerSession(
   kind: "find" | "grep",
   lines: string[],
-  label: string
+  label: string,
+  scope?: { deviceId?: string | undefined; portalId?: string | undefined }
 ): { sessionId: string; session: SearchSession } {
+  const rawId = crypto.randomUUID();
+  const id =
+    scope?.deviceId && scope?.portalId
+      ? formatPortalSessionId(scope.deviceId, scope.portalId, rawId)
+      : rawId;
   const session: SearchSession = {
-    id: crypto.randomUUID(),
+    id,
     kind,
     lines,
     offset: 0,
@@ -198,10 +205,11 @@ function pageResult(
   kind: "find" | "grep",
   lines: string[],
   label: string,
-  length: number
+  length: number,
+  scope?: { deviceId?: string | undefined; portalId?: string | undefined }
 ): DeviceToolResult {
   if (lines.length === 0) return textToolResult("No matches found");
-  const { session, sessionId } = registerSession(kind, lines, label);
+  const { session, sessionId } = registerSession(kind, lines, label, scope);
   const size = Math.min(Math.max(1, Math.floor(length)), MAX_PAGE_SIZE);
   const pageLines = lines.slice(session.offset, session.offset + size);
   session.offset += pageLines.length;
@@ -283,7 +291,10 @@ export async function startFind(
     .filter((line) => line.length > 0 && !isWithinBlocked(line, ctx.blockedPaths))
     .map((line) => path.relative(root, line).split(path.sep).join("/"))
     .slice(0, limit);
-  return pageResult("find", lines, `find: ${args.pattern} (under ${root})`, DEFAULT_PAGE_SIZE);
+  return pageResult("find", lines, `find: ${args.pattern} (under ${root})`, DEFAULT_PAGE_SIZE, {
+    deviceId: ctx.deviceId,
+    portalId: ctx.portalId,
+  });
 }
 
 interface RgJsonLine {
@@ -379,7 +390,10 @@ export async function startGrep(
   }
 
   const lines = parseRgEvents(result.stdout, root, ctx.blockedPaths);
-  return pageResult("grep", lines, `grep: ${args.pattern} (under ${root})`, DEFAULT_PAGE_SIZE);
+  return pageResult("grep", lines, `grep: ${args.pattern} (under ${root})`, DEFAULT_PAGE_SIZE, {
+    deviceId: ctx.deviceId,
+    portalId: ctx.portalId,
+  });
 }
 
 /** Return the next page of a search session, deleting it once exhausted. */

@@ -11,6 +11,14 @@ import Spinner from "../components/Spinner";
 import StatusPill from "../components/StatusPill";
 import { useReducedMotion } from "../lib/craft";
 
+interface Portal {
+  id: string;
+  name: string;
+  workspaceRoot: string;
+  online: boolean;
+  lastSeenAt: string | null;
+}
+
 interface Device {
   id: string;
   name: string;
@@ -18,6 +26,7 @@ interface Device {
   createdAt: string;
   online: boolean;
   lastSeenAt: string | null;
+  portals?: Portal[];
 }
 
 export default function Console(props: { session: SessionInfo | null }) {
@@ -184,30 +193,54 @@ export default function Console(props: { session: SessionInfo | null }) {
             <div class="divide-y divide-border">
               <For each={devices()}>
                 {(device) => (
-                  <div class="flex flex-col justify-between gap-4 px-6 py-4 sm:flex-row sm:items-center">
-                    <div class="flex min-w-0 flex-col gap-1">
-                      <div class="flex items-center gap-2">
-                        <span class="truncate font-label text-label-md text-ink-primary">
-                          {device.name}
-                        </span>
-                        <StatusPill online={device.online} />
+                  <div class="flex flex-col gap-3 px-6 py-4">
+                    <div class="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+                      <div class="flex min-w-0 flex-col gap-1">
+                        <div class="flex items-center gap-2">
+                          <span class="truncate font-label text-label-md text-ink-primary">
+                            {device.name}
+                          </span>
+                          <StatusPill online={device.online} />
+                        </div>
+                        <p class="font-mono text-mono-sm text-ink-secondary tabular-nums">
+                          {device.platform} · paired {formatDate(device.createdAt)} ·{" "}
+                          {device.online
+                            ? "Daemon connected"
+                            : `Last seen ${formatDate(device.lastSeenAt)}`}
+                        </p>
                       </div>
-                      <p class="font-mono text-mono-sm text-ink-secondary tabular-nums">
-                        {device.platform} · paired {formatDate(device.createdAt)} ·{" "}
-                        {device.online
-                          ? "Daemon connected"
-                          : `Last seen ${formatDate(device.lastSeenAt)}`}
-                      </p>
+                      <Button
+                        variant="primary"
+                        size="md"
+                        class="h-9 shrink-0 self-start sm:self-center"
+                        disabled={busy() === device.id}
+                        onClick={() => void revoke(device.id)}
+                      >
+                        {busy() === device.id ? "Removing..." : "Remove"}
+                      </Button>
                     </div>
-                    <Button
-                      variant="primary"
-                      size="md"
-                      class="h-9 shrink-0 self-start sm:self-center"
-                      disabled={busy() === device.id}
-                      onClick={() => void revoke(device.id)}
-                    >
-                      {busy() === device.id ? "Removing..." : "Remove"}
-                    </Button>
+                    <Show when={(device.portals?.length ?? 0) > 0}>
+                      <div class="flex flex-col gap-2 border-l border-border pl-4">
+                        <For each={device.portals}>
+                          {(portal) => (
+                            <div class="flex flex-col gap-0.5 sm:flex-row sm:items-center sm:justify-between">
+                              <div class="flex min-w-0 items-center gap-2">
+                                <span class="truncate font-label text-label-sm text-ink-primary">
+                                  {portal.name}
+                                </span>
+                                <StatusPill online={portal.online} />
+                              </div>
+                              <p class="truncate font-mono text-mono-sm text-ink-secondary tabular-nums">
+                                {portal.workspaceRoot || portal.id}
+                                {!portal.online && portal.lastSeenAt
+                                  ? ` · last seen ${formatDate(portal.lastSeenAt)}`
+                                  : ""}
+                              </p>
+                            </div>
+                          )}
+                        </For>
+                      </div>
+                    </Show>
                   </div>
                 )}
               </For>

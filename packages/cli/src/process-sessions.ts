@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import {
+  formatPortalSessionId,
   readProcessSchema,
   sendInputSchema,
   startProcessSchema,
@@ -232,7 +233,11 @@ function plainShellFor(command: string): { shell: string; args: string[] } {
 }
 
 /** Starts a shell command in a new session and returns immediately. */
-export function startProcessSession(command: string, cwd: string): ProcessSession {
+export function startProcessSession(
+  command: string,
+  cwd: string,
+  scope?: { deviceId?: string | undefined; portalId?: string | undefined }
+): ProcessSession {
   pruneSessions();
   if (sessions.size >= MAX_SESSIONS) {
     let oldest: ProcessSession | undefined;
@@ -247,7 +252,11 @@ export function startProcessSession(command: string, cwd: string): ProcessSessio
     } else throw new ProcessSessionLimitError();
   }
 
-  const id = crypto.randomUUID();
+  const rawId = crypto.randomUUID();
+  const id =
+    scope?.deviceId && scope?.portalId
+      ? formatPortalSessionId(scope.deviceId, scope.portalId, rawId)
+      : rawId;
   const spoolPath = path.join(spoolDir(), `${id}.log`);
   const spool = fs.createWriteStream(spoolPath, { mode: 0o600 });
   const spoolClosed = new Promise<void>((resolve) => {
@@ -448,7 +457,10 @@ export async function startProcess(
 
   let session: ProcessSession;
   try {
-    session = startProcessSession(args.command, cwdResult.cwd);
+    session = startProcessSession(args.command, cwdResult.cwd, {
+      deviceId: ctx.deviceId,
+      portalId: ctx.portalId,
+    });
   } catch (error) {
     if (error instanceof ProcessSessionLimitError) {
       return errorResult(error.message, "Use list_sessions to find one to stop, then retry.");

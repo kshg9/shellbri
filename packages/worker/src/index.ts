@@ -15,6 +15,7 @@ import {
   grepFilesInputSchema,
   listDirectoryInputSchema,
   listSessionsInputSchema,
+  parsePortalSessionId,
   readInputSchema,
   readProcessInputSchema,
   sendInputInputSchema,
@@ -27,31 +28,117 @@ import {
 } from "@shellbri/protocol";
 import { z } from "zod";
 import { handleDefaultRequest, handleProtectedResourceWellKnown, MCP_SCOPES } from "./router";
-import { callDeviceTool, getDeviceStatus } from "./device-runtime";
-import { listDevices } from "./devices";
+import { callDeviceTool, getDeviceStatus, sessionDoKey } from "./device-runtime";
+import { listDevices, listPortalsForUser, type Device, type Portal } from "./devices";
 import { userExists, type User } from "./users";
 
 // cloudflare:workers types the env as Cloudflare.Env; at runtime it is our Env
 // (including the OAUTH_PROVIDER helper injected by the OAuth layer).
 const runtimeEnv = env as unknown as Env;
 
-interface ResolvedDevice {
-  id: string;
-  name: string;
+interface ResolvedTarget {
+  /** Durable Object key: `<deviceId>:<portalId>` for portals, `<deviceId>` for legacy daemons. */
+  doKey: string;
+  deviceId: string;
+  deviceName: string;
   platform: string;
+  portalId: string | null;
+  /** Portal name (or device name for legacy daemons). */
+  name: string;
+  workspaceRoot: string | null;
+  online: boolean;
+  lastSeenAt: string | null;
 }
 
-type ResolveResult = { ok: true; device: ResolvedDevice } | { ok: false; message: string };
+type ResolveResult = { ok: true; target: ResolvedTarget } | { ok: false; message: string };
+
+function formatTargetLabel(target: ResolvedTarget): string {
+  if (target.portalId !== null) {
+    const folder = target.workspaceRoot ? ` (${target.workspaceRoot})` : "";
+    return `${target.name} [${target.portalId}]${folder} on ${target.deviceName}`;
+  }
+  return `${target.deviceName} (${target.deviceId})`;
+}
+
+/** Loads all devices, portals, and live DO statuses for a user. */
+async function loadUserTargets(
+  env: Env,
+  userId: string
+): Promise<{
+  devices: Device[];
+  targets: ResolvedTarget[];
+  byDevice: Map<string, ResolvedTarget[]>;
+}> {
+  const [devices, allPortals] = await Promise.all([
+    listDevices(env.DB, userId),
+    listPortalsForUser(env.DB, userId),
+  ]);
+  const portalsByDevice = new Map<string, Portal[]>();
+  for (const portal of allPortals) {
+    const list = portalsByDevice.get(portal.deviceId);
+    if (list) list.push(portal);
+    else portalsByDevice.set(portal.deviceId, [portal]);
+  }
+
+  const targets: ResolvedTarget[] = [];
+  const byDevice = new Map<string, ResolvedTarget[]>();
+
+  await Promise.all(
+    devices.map(async (device) => {
+      const devicePortals = portalsByDevice.get(device.id) ?? [];
+      const [legacyStatus, portalTargets] = await Promise.all([
+        getDeviceStatus(env, device.id),
+        Promise.all(
+          devicePortals.map(async (portal): Promise<ResolvedTarget> => {
+            const status = await getDeviceStatus(env, device.id, portal.portalId);
+            return {
+              doKey: sessionDoKey(device.id, portal.portalId),
+              deviceId: device.id,
+              deviceName: device.name,
+              platform: device.platform,
+              portalId: portal.portalId,
+              name: portal.name,
+              workspaceRoot: status.device?.workspaceRoots?.[0] || portal.workspaceRoot || null,
+              online: status.online,
+              lastSeenAt: status.lastSeenAt ?? portal.lastSeenAt,
+            };
+          })
+        ),
+      ]);
+
+      const deviceEntries: ResolvedTarget[] = [...portalTargets];
+      if (legacyStatus.online || portalTargets.length === 0) {
+        deviceEntries.push({
+          doKey: device.id,
+          deviceId: device.id,
+          deviceName: device.name,
+          platform: device.platform,
+          portalId: null,
+          name: device.name,
+          workspaceRoot: legacyStatus.device?.workspaceRoots?.[0] ?? null,
+          online: legacyStatus.online,
+          lastSeenAt: legacyStatus.lastSeenAt ?? device.lastSeenAt,
+        });
+      }
+      byDevice.set(device.id, deviceEntries);
+      targets.push(...deviceEntries);
+    })
+  );
+
+  return { devices, targets, byDevice };
+}
 
 /**
- * Resolves the device an fs tool targets, then forwards the call. Shared by
- * read/write/edit/ls/find/grep so each tool stays a thin wrapper.
+ * Resolves the portal or device a tool targets, then forwards the call.
+ * Follow-up tools pass `sessionId` so calls route back to the portal that
+ * started the session.
  */
 async function withDevice(
   user: User | undefined,
   requested: string | undefined,
-  run: (target: { ok: true; device: ResolvedDevice }, signal?: AbortSignal) => Promise<DeviceToolResult>,
-  signal?: AbortSignal
+  run: (target: ResolvedTarget, signal?: AbortSignal) => Promise<DeviceToolResult>,
+  signal?: AbortSignal,
+  sessionId?: string
 ): Promise<DeviceToolResult> {
   if (signal?.aborted) {
     return textToolResult("Cancelled: request aborted.", true);
@@ -59,74 +146,118 @@ async function withDevice(
   if (!user) {
     return textToolResult("Sign in is required to use device tools.", true);
   }
-  const target = await resolveOnlineDevice(runtimeEnv, user.id, requested);
-  if (!target.ok) return textToolResult(target.message, true);
+  const resolved = await resolveOnlineTarget(runtimeEnv, user.id, requested, sessionId);
+  if (!resolved.ok) return textToolResult(resolved.message, true);
   if (signal?.aborted) {
     return textToolResult("Cancelled: request aborted.", true);
   }
   try {
-    return await run(target, signal);
+    return await run(resolved.target, signal);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return textToolResult(
-      `Tool failed on ${target.device.name} (${target.device.id}): ${message}`,
+      `Tool failed on ${formatTargetLabel(resolved.target)}: ${message}`,
       true
     );
   }
 }
 
 /**
- * Picks the device a tool call should run on. An explicit `device` argument is
- * matched by id first, then by name. Without one, exactly one online device is
- * used; otherwise the result tells the model what to do next.
+ * Picks the portal or device a tool call should run on.
+ * - Follow-up calls carrying a portal-scoped sessionId route to that portal.
+ * - Explicit `device` matches portal id, `<deviceId>:<portalId>`, legacy device id,
+ *   then portal/device name (case-insensitive). Ambiguous matches always error.
+ * - Without `device`, exactly one online target is used; otherwise an error lists them.
  */
-async function resolveOnlineDevice(
+async function resolveOnlineTarget(
   env: Env,
   userId: string,
-  requested?: string
+  requested?: string,
+  sessionId?: string
 ): Promise<ResolveResult> {
-  const devices = await listDevices(env.DB, userId);
-  const entries = await Promise.all(
-    devices.map(async (device) => ({ device, status: await getDeviceStatus(env, device.id) }))
-  );
-  const onlineIds = new Set(entries.filter((e) => e.status.online).map((e) => e.device.id));
+  const { devices, targets } = await loadUserTargets(env, userId);
 
-  const offlineMessage = (device: { id: string; name: string }): string =>
-    `Device "${device.name}" (${device.id}) is offline. Start the daemon on it with ` +
-    "`shellbri daemon` (or `shellbri connect`), then try again.";
+  const offlineMessage = (target: ResolvedTarget): string =>
+    target.portalId !== null
+      ? `Portal "${target.name}" [${target.portalId}] on "${target.deviceName}" is offline. ` +
+        "Start the daemon in that folder with `shellbri connect`, then try again."
+      : `Device "${target.deviceName}" (${target.deviceId}) is offline. Start the daemon on it with ` +
+        "`shellbri daemon` (or `shellbri connect`), then try again.";
 
-  if (requested) {
-    const byId = devices.find((device) => device.id === requested);
-    if (byId) {
-      if (!onlineIds.has(byId.id)) return { ok: false, message: offlineMessage(byId) };
-      return { ok: true, device: byId };
+  const parsedSession = sessionId ? parsePortalSessionId(sessionId) : null;
+  if (parsedSession) {
+    const sessionTarget = targets.find(
+      (t) => t.deviceId === parsedSession.deviceId && t.portalId === parsedSession.portalId
+    );
+    if (sessionTarget && !requested) {
+      if (!sessionTarget.online) return { ok: false, message: offlineMessage(sessionTarget) };
+      return { ok: true, target: sessionTarget };
     }
-
-    const needle = requested.trim().toLowerCase();
-    const matches = devices.filter((device) => device.name.toLowerCase() === needle);
-    if (matches.length === 0) {
-      const names = devices.length
-        ? ` Paired devices: ${devices.map((d) => `"${d.name}"`).join(", ")}.`
-        : " No devices are paired with this account yet.";
-      return { ok: false, message: `No device named "${requested}" was found.${names}` };
-    }
-    if (matches.length > 1) {
-      const onlineMatches = matches.filter((device) => onlineIds.has(device.id));
-      if (onlineMatches.length === 1) return { ok: true, device: onlineMatches[0]! };
-      const list = onlineMatches.length > 1 ? onlineMatches : matches;
-      return {
-        ok: false,
-        message:
-          `Multiple ${onlineMatches.length > 1 ? "online " : ""}devices are named "${requested}". Pass a device id instead: ` +
-          list.map((d) => `${d.name} (${d.id})`).join(", ") + ".",
-      };
-    }
-    const device = matches[0]!;
-    if (!onlineIds.has(device.id)) return { ok: false, message: offlineMessage(device) };
-    return { ok: true, device };
   }
 
-  const online = entries.filter((e) => e.status.online).map((e) => e.device);
+  const pickFromMatches = (matches: ResolvedTarget[], label: string): ResolveResult => {
+    if (matches.length === 1) {
+      const only = matches[0]!;
+      if (!only.online) return { ok: false, message: offlineMessage(only) };
+      return { ok: true, target: only };
+    }
+    // If a sessionId disambiguates among multiple matches, use that portal.
+    if (parsedSession) {
+      const narrowed = matches.find(
+        (t) => t.deviceId === parsedSession.deviceId && t.portalId === parsedSession.portalId
+      );
+      if (narrowed) {
+        if (!narrowed.online) return { ok: false, message: offlineMessage(narrowed) };
+        return { ok: true, target: narrowed };
+      }
+    }
+    const onlineMatches = matches.filter((t) => t.online);
+    const list = onlineMatches.length > 1 ? onlineMatches : matches;
+    if (onlineMatches.length === 1 && matches.every((t) => t.portalId === null)) {
+      return { ok: true, target: onlineMatches[0]! };
+    }
+    const allLegacy = matches.every((t) => t.portalId === null);
+    const kind = allLegacy ? "devices" : "portals/devices";
+    const qualifier = onlineMatches.length > 1 ? "online " : "";
+    return {
+      ok: false,
+      message:
+        `Multiple ${qualifier}${kind} are named "${label}". ` +
+        `Pass a specific ${allLegacy ? "device" : "portal"} id: ${list.map(formatTargetLabel).join(", ")}.`,
+    };
+  };
+
+  if (requested) {
+    const trimmed = requested.trim();
+
+    // 1. Exact DO key (`deviceId:portalId`), portal id, or device id.
+    const byDoKey = targets.filter((t) => t.doKey === trimmed);
+    if (byDoKey.length > 0) return pickFromMatches(byDoKey, requested);
+
+    const byPortalId = targets.filter((t) => t.portalId === trimmed);
+    if (byPortalId.length > 0) return pickFromMatches(byPortalId, requested);
+
+    const byDeviceId = targets.filter((t) => t.deviceId === trimmed);
+    if (byDeviceId.length > 0) return pickFromMatches(byDeviceId, requested);
+
+    // 2. Name match (case-insensitive) against portal names and legacy device names.
+    const needle = trimmed.toLowerCase();
+    const byName = targets.filter((t) => t.name.toLowerCase() === needle);
+    if (byName.length > 0) return pickFromMatches(byName, requested);
+
+    // 3. Fallback: device name match (for devices that have portals).
+    const byDeviceName = targets.filter((t) => t.deviceName.toLowerCase() === needle);
+    if (byDeviceName.length > 0) return pickFromMatches(byDeviceName, requested);
+
+    const available = targets.length
+      ? ` Available: ${targets.map(formatTargetLabel).join(", ")}.`
+      : devices.length
+        ? ` Paired devices: ${devices.map((d) => `"${d.name}"`).join(", ")}.`
+        : " No devices are paired with this account yet.";
+    return { ok: false, message: `No device named "${requested}" (or matching portal) was found.${available}` };
+  }
+
+  const online = targets.filter((t) => t.online);
   if (online.length === 0) {
     return {
       ok: false,
@@ -139,11 +270,11 @@ async function resolveOnlineDevice(
     return {
       ok: false,
       message:
-        `Multiple devices are online: ${online.map((d) => `${d.name} (${d.id})`).join(", ")}. ` +
-        "Pass the `device` argument with a device name or id.",
+        `Multiple portals/devices are online: ${online.map(formatTargetLabel).join(", ")}. ` +
+        "Pass the `device` argument with a portal name or id.",
     };
   }
-  return { ok: true, device: online[0]! };
+  return { ok: true, target: online[0]! };
 }
 
 /**
@@ -202,13 +333,13 @@ export function createServer({
     ((authInfo?.extra as { waitUntil?: (promise: Promise<unknown>) => void } | undefined)
       ?.waitUntil);
   const forward = (
-    target: { ok: true; device: ResolvedDevice },
+    target: ResolvedTarget,
     tool: string,
     args: unknown,
     timeoutMs: number,
     signal?: AbortSignal
   ): Promise<DeviceToolResult> =>
-    callDeviceTool(runtimeEnv, target.device.id, tool, args, timeoutMs, {
+    callDeviceTool(runtimeEnv, target.doKey, tool, args, timeoutMs, {
       signal,
       waitUntil: keepAlive,
     });
@@ -247,7 +378,7 @@ export function createServer({
     {
       title: "List devices",
       description:
-        "List devices paired with the signed-in shellbri account and whether each one is online.",
+        "List paired devices and their portals (project folders) with online status.",
       inputSchema: z.object({}),
       annotations: {
         readOnlyHint: true,
@@ -260,27 +391,43 @@ export function createServer({
       if (!user) {
         return textToolResult("Sign in is required to list devices.", true);
       }
-      const devices = await listDevices(runtimeEnv.DB, user.id);
-      const entries = await Promise.all(
-        devices.map(async (device) => ({
-          device,
-          status: await getDeviceStatus(runtimeEnv, device.id),
-        }))
-      );
-      if (entries.length === 0) {
+      const { devices, byDevice } = await loadUserTargets(runtimeEnv, user.id);
+      if (devices.length === 0) {
         return textToolResult(
           "No devices are paired with this account yet. Run `shellbri connect` on a machine to pair one."
         );
       }
-      const lines = entries.map(({ device, status }) => {
-        const lastSeen = status.lastSeenAt ?? device.lastSeenAt;
-        const state = status.online
+      const lines: string[] = [];
+      for (const device of devices) {
+        const entries = byDevice.get(device.id) ?? [];
+        const portals = entries.filter((e) => e.portalId !== null);
+        const legacy = entries.find((e) => e.portalId === null);
+        const anyOnline = entries.some((e) => e.online);
+        const timestamps = [device.lastSeenAt, ...entries.map((e) => e.lastSeenAt)].filter(
+          (v): v is string => v !== null
+        );
+        timestamps.sort();
+        const lastSeen = timestamps.length > 0 ? timestamps[timestamps.length - 1]! : null;
+        const deviceState = anyOnline
           ? "online"
           : lastSeen
             ? `offline (last seen ${lastSeen})`
             : "offline (never connected)";
-        return `- ${device.name} [${device.id}] (${device.platform}) — ${state}`;
-      });
+        lines.push(`- ${device.name} [${device.id}] (${device.platform}) — ${deviceState}`);
+        for (const portal of portals) {
+          const portalState = portal.online
+            ? "online"
+            : portal.lastSeenAt
+              ? `offline (last seen ${portal.lastSeenAt})`
+              : "offline";
+          const folder = portal.workspaceRoot ? ` (${portal.workspaceRoot})` : "";
+          lines.push(`  - ${portal.name} [${portal.portalId}]${folder} — ${portalState}`);
+        }
+        if (legacy && portals.length > 0 && legacy.online) {
+          const folder = legacy.workspaceRoot ? ` (${legacy.workspaceRoot})` : "";
+          lines.push(`  - legacy daemon [${device.id}]${folder} — online`);
+        }
+      }
       return textToolResult(`Devices:\n${lines.join("\n")}`);
     }
   );
@@ -463,7 +610,7 @@ export function createServer({
       forward(target, "get_more_results", {
         sessionId: input.sessionId,
         ...(input.length !== undefined ? { length: input.length } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal, input.sessionId)
   );
 
   server.registerTool(
@@ -477,7 +624,7 @@ export function createServer({
     (input, ctx) => withDevice(user, input.device, async (target, signal) =>
       forward(target, "stop_search", {
         sessionId: input.sessionId,
-      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal, input.sessionId)
   );
 
   server.registerTool(
@@ -513,7 +660,7 @@ export function createServer({
         sessionId: input.sessionId,
         ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
         ...(input.waitMs !== undefined ? { waitMs: input.waitMs } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal, input.sessionId)
   );
 
   server.registerTool(
@@ -531,7 +678,7 @@ export function createServer({
         sessionId: input.sessionId,
         input: input.input,
         ...(input.newline !== undefined ? { newline: input.newline } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal, input.sessionId)
   );
 
   server.registerTool(
@@ -547,7 +694,7 @@ export function createServer({
       forward(target, "stop_process", {
         sessionId: input.sessionId,
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
-      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal, input.sessionId)
   );
 
   server.registerTool(

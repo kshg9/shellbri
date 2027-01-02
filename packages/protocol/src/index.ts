@@ -7,6 +7,47 @@ export const MAX_EXEC_TIMEOUT_MS = 120_000;
 export const EXEC_TOOL_NAME = "exec";
 export const LIST_DEVICES_TOOL_NAME = "list_devices";
 export const ATTACH_FILE_TOOL_NAME = "attach_file";
+export const PORTAL_ID_REGEX = /^[A-Za-z0-9-]{1,64}$/;
+export const portalIdSchema = z.string().regex(PORTAL_ID_REGEX);
+export const portalNameSchema = z.string().trim().min(1).max(100);
+
+const PORTAL_SESSION_PREFIX = "p--";
+const PORTAL_SESSION_SEP = "--";
+
+/**
+ * Encodes a portal's (deviceId, portalId) into a session id so stateless
+ * follow-up calls (read_process, get_more_results, etc.) route back to the
+ * portal that started the session. Uses `--` separators so the id stays within
+ * `[A-Za-z0-9-]+`.
+ */
+export function formatPortalSessionId(
+  deviceId: string,
+  portalId: string,
+  rawId: string
+): string {
+  return `${PORTAL_SESSION_PREFIX}${deviceId}${PORTAL_SESSION_SEP}${portalId}${PORTAL_SESSION_SEP}${rawId}`;
+}
+
+/** Extracts { deviceId, portalId } from a portal-scoped session id, or null. */
+export function parsePortalSessionId(
+  sessionId: string
+): { deviceId: string; portalId: string } | null {
+  if (!sessionId.startsWith(PORTAL_SESSION_PREFIX)) return null;
+  const rest = sessionId.slice(PORTAL_SESSION_PREFIX.length);
+  const firstSep = rest.indexOf(PORTAL_SESSION_SEP);
+  if (firstSep <= 0) return null;
+  const secondSep = rest.indexOf(PORTAL_SESSION_SEP, firstSep + PORTAL_SESSION_SEP.length);
+  if (
+    secondSep <= firstSep + PORTAL_SESSION_SEP.length ||
+    secondSep >= rest.length - PORTAL_SESSION_SEP.length
+  ) {
+    return null;
+  }
+  const deviceId = rest.slice(0, firstSep);
+  const portalId = rest.slice(firstSep + PORTAL_SESSION_SEP.length, secondSep);
+  if (!PORTAL_ID_REGEX.test(portalId)) return null;
+  return { deviceId, portalId };
+}
 
 // Application close codes (4000-4999) for device WebSocket connections.
 export const CLOSE_REVOKED = 4001;
@@ -49,7 +90,7 @@ export const execInputSchema = z.object({
     .min(1)
     .max(200)
     .optional()
-    .describe("Device name or id. Optional when exactly one device is online."),
+    .describe("Portal or device name or id. Optional when exactly one portal or device is online."),
 });
 export type ExecInput = z.infer<typeof execInputSchema>;
 
@@ -197,7 +238,7 @@ const deviceArg = z
   .min(1)
   .max(200)
   .optional()
-  .describe("Device name or id. Optional when exactly one device is online.");
+  .describe("Portal or device name or id. Optional when exactly one portal or device is online.");
 
 export const readInputSchema = readFileSchema.extend({ device: deviceArg });
 export const attachFileInputSchema = attachFileSchema.extend({ device: deviceArg });
@@ -299,6 +340,8 @@ export const helloMessageSchema = z.object({
   cliVersion: z.string().min(1),
   workspaceRoots: z.array(z.string().min(1)).max(32),
   capabilities: z.array(z.string().min(1)).max(64),
+  portalId: portalIdSchema.optional(),
+  portalName: portalNameSchema.optional(),
 });
 export type HelloMessage = z.infer<typeof helloMessageSchema>;
 

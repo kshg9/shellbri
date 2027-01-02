@@ -10,9 +10,11 @@ import {
   formatUserCode,
   listActiveDeviceIds,
   listDevices,
+  listPortalsForUser,
   normalizeUserCode,
   revokeAllDevices,
   revokeDeviceForUser,
+  type Portal,
 } from "./devices";
 import { hasValidOrigin, jsonResponse, readJsonObject } from "./html";
 import { isAdminIdentity } from "./invites";
@@ -51,21 +53,53 @@ export async function handleApiLogout(request: Request, env: Env): Promise<Respo
   return jsonResponse({ ok: true }, 200, headers);
 }
 
-/** GET /api/devices: paired devices with live online status. */
+/** GET /api/devices: paired devices and their portals with live online status. */
 export async function handleApiDevices(request: Request, env: Env): Promise<Response> {
   const user = await getSessionUser(request, env);
   if (!user) return apiError("sign_in_required", "Sign in to manage devices.", 401);
-  const devices = await listDevices(env.DB, user.id);
+  const [devices, allPortals] = await Promise.all([
+    listDevices(env.DB, user.id),
+    listPortalsForUser(env.DB, user.id),
+  ]);
+  const portalsByDevice = new Map<string, Portal[]>();
+  for (const portal of allPortals) {
+    const list = portalsByDevice.get(portal.deviceId);
+    if (list) list.push(portal);
+    else portalsByDevice.set(portal.deviceId, [portal]);
+  }
   const entries = await Promise.all(
     devices.map(async (device) => {
-      const status = await getDeviceStatus(env, device.id);
+      const devicePortals = portalsByDevice.get(device.id) ?? [];
+      const [legacyStatus, portalStatuses] = await Promise.all([
+        getDeviceStatus(env, device.id),
+        Promise.all(
+          devicePortals.map(async (portal) => {
+            const status = await getDeviceStatus(env, device.id, portal.portalId);
+            return {
+              id: portal.portalId,
+              name: portal.name,
+              workspaceRoot: status.device?.workspaceRoots?.[0] || portal.workspaceRoot,
+              online: status.online,
+              lastSeenAt: status.lastSeenAt ?? portal.lastSeenAt,
+            };
+          })
+        ),
+      ]);
+      const timestamps = [
+        legacyStatus.lastSeenAt,
+        device.lastSeenAt,
+        ...portalStatuses.map((p) => p.lastSeenAt),
+      ].filter((value): value is string => value !== null);
+      timestamps.sort();
+      const lastSeenAt = timestamps.length > 0 ? timestamps[timestamps.length - 1]! : null;
       return {
         id: device.id,
         name: device.name,
         platform: device.platform,
         createdAt: device.createdAt,
-        online: status.online,
-        lastSeenAt: status.lastSeenAt ?? device.lastSeenAt,
+        online: legacyStatus.online || portalStatuses.some((p) => p.online),
+        lastSeenAt,
+        portals: portalStatuses,
       };
     })
   );

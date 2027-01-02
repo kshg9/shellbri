@@ -2,7 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { runInDurableObject } from "cloudflare:test";
 import { Client, InMemoryTransport } from "@modelcontextprotocol/client";
 import { createMcpHandler } from "@modelcontextprotocol/server";
-import { CLOSE_REPLACED, CLOSE_REVOKED } from "@shellbri/protocol";
+import { CLOSE_REPLACED, CLOSE_REVOKED, formatPortalSessionId } from "@shellbri/protocol";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer } from "../src/index";
 import { sha256Hex } from "../src/crypto";
@@ -70,8 +70,16 @@ class FakeDevice {
     });
   }
 
-  static async connect(credential: string): Promise<FakeDevice> {
-    const response = await exports.default.fetch(`${BASE}/device/ws`, {
+  static async connect(
+    credential: string,
+    portal?: { portalId: string; portalName: string }
+  ): Promise<FakeDevice> {
+    const url = new URL(`${BASE}/device/ws`);
+    if (portal) {
+      url.searchParams.set("portalId", portal.portalId);
+      url.searchParams.set("portalName", portal.portalName);
+    }
+    const response = await exports.default.fetch(url.toString(), {
       headers: { Upgrade: "websocket", Authorization: `Bearer ${credential}` },
     });
     expect(response.status).toBe(101);
@@ -712,5 +720,206 @@ describe("device WebSocket transport", () => {
       }
     });
     expect(statusAfterStale.online).toBe(false);
+  });
+
+  async function connectPortal(
+    deviceId: string,
+    credential: string,
+    portalId: string,
+    portalName: string,
+    workspaceRoot: string
+  ): Promise<FakeDevice> {
+    const socket = await FakeDevice.connect(credential, { portalId, portalName });
+    socket.send({
+      type: "hello",
+      protocolVersion: 1,
+      deviceId,
+      name: "workstation",
+      portalId,
+      portalName,
+      platform: "linux-x64",
+      arch: "x64",
+      cliVersion: "0.1.7",
+      workspaceRoots: [workspaceRoot],
+      capabilities: ["exec", "read", "read_process", "get_more_results"],
+    });
+    expect(await socket.until("welcome")).toMatchObject({ type: "welcome" });
+    return socket;
+  }
+
+  it("keeps two portals online together, routes by name/id and sessionId, and only replaces same folder", async () => {
+    const user = await createUser("multi-portal-user");
+    const credential = "cred-multi-portal";
+    const deviceId = await createDevice(user.id, credential);
+
+    const alpha = await connectPortal(deviceId, credential, "aaaa1111aaaa1111", "alpha", "/code/alpha");
+    const beta = await connectPortal(deviceId, credential, "bbbb2222bbbb2222", "beta", "/code/beta");
+
+    mcpClient = await connectMcpClient(user);
+
+    // list_devices shows both portals with name, folder, and online status.
+    const listed = await mcpClient.callTool({ name: "list_devices", arguments: {} });
+    const listText = listed.content.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+    expect(listText).toContain("alpha");
+    expect(listText).toContain("/code/alpha");
+    expect(listText).toContain("beta");
+    expect(listText).toContain("/code/beta");
+    expect(listText).toContain("online");
+
+    // Missing `device` when multiple portals are online returns an error listing both.
+    const missing = await mcpClient.callTool({
+      name: "exec",
+      arguments: { command: "pwd" },
+    });
+    expect(missing.isError).toBe(true);
+    const missingText = missing.content.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+    expect(missingText).toContain("aaaa1111aaaa1111");
+    expect(missingText).toContain("bbbb2222bbbb2222");
+
+    // Explicit portal name routes to alpha; explicit portal id routes to beta.
+    const alphaCall = mcpClient.callTool({
+      name: "exec",
+      arguments: { command: "pwd", device: "alpha" },
+    });
+    const alphaFrame = await alpha.until("call");
+    alpha.send({
+      type: "result",
+      id: alphaFrame.id,
+      ok: true,
+      result: { content: [{ type: "text", text: "/code/alpha" }] },
+    });
+    expect(await alphaCall).toMatchObject({ content: [{ type: "text", text: "/code/alpha" }] });
+
+    const betaCall = mcpClient.callTool({
+      name: "exec",
+      arguments: { command: "pwd", device: "bbbb2222bbbb2222" },
+    });
+    const betaFrame = await beta.until("call");
+    beta.send({
+      type: "result",
+      id: betaFrame.id,
+      ok: true,
+      result: { content: [{ type: "text", text: "/code/beta" }] },
+    });
+    expect(await betaCall).toMatchObject({ content: [{ type: "text", text: "/code/beta" }] });
+
+    // Follow-up calls (read_process, get_more_results) route to the originating portal without `device`.
+    const procSessionId = formatPortalSessionId(deviceId, "bbbb2222bbbb2222", "proc-1");
+    const readProc = mcpClient.callTool({
+      name: "read_process",
+      arguments: { sessionId: procSessionId },
+    });
+    const readProcFrame = await beta.until("call");
+    expect(readProcFrame.tool).toBe("read_process");
+    beta.send({
+      type: "result",
+      id: readProcFrame.id,
+      ok: true,
+      result: { content: [{ type: "text", text: "from-beta" }] },
+    });
+    expect(await readProc).toMatchObject({ content: [{ type: "text", text: "from-beta" }] });
+
+    const searchSessionId = formatPortalSessionId(deviceId, "aaaa1111aaaa1111", "search-1");
+    const moreSearch = mcpClient.callTool({
+      name: "get_more_results",
+      arguments: { sessionId: searchSessionId },
+    });
+    const moreSearchFrame = await alpha.until("call");
+    expect(moreSearchFrame.tool).toBe("get_more_results");
+    alpha.send({
+      type: "result",
+      id: moreSearchFrame.id,
+      ok: true,
+      result: { content: [{ type: "text", text: "from-alpha" }] },
+    });
+    expect(await moreSearch).toMatchObject({ content: [{ type: "text", text: "from-alpha" }] });
+
+    // Connecting a second daemon for alpha replaces alpha only; beta stays connected.
+    const alphaClosed = new Promise<number>((resolve) =>
+      alpha.socket.addEventListener("close", (event) => resolve(event.code), { once: true })
+    );
+    const alphaReplacement = await connectPortal(
+      deviceId,
+      credential,
+      "aaaa1111aaaa1111",
+      "alpha",
+      "/code/alpha"
+    );
+    expect(await alphaClosed).toBe(CLOSE_REPLACED);
+    expect(beta.closed).toBe(false);
+
+    await alphaReplacement.close(1000, "done");
+    await beta.close(1000, "done");
+  });
+
+  it("supports an old daemon without portalId", async () => {
+    const user = await createUser("legacy-daemon-user");
+    const { deviceId, socket } = await connectDevice(user, "cred-legacy");
+
+    mcpClient = await connectMcpClient(user);
+    const call = mcpClient.callTool({ name: "exec", arguments: { command: "echo legacy" } });
+    const frame = await socket.until("call");
+    socket.send({
+      type: "result",
+      id: frame.id,
+      ok: true,
+      result: { content: [{ type: "text", text: "legacy" }] },
+    });
+    expect(await call).toMatchObject({ content: [{ type: "text", text: "legacy" }] });
+
+    const listed = await mcpClient.callTool({ name: "list_devices", arguments: {} });
+    const listText = listed.content.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+    expect(listText).toContain(deviceId);
+    expect(listText).toContain("online");
+
+    await socket.close(1000, "done");
+  });
+
+  it("closes all portals when a device is revoked", async () => {
+    const user = await createUser("revoke-portals-user");
+    const credential = "cred-revoke-portals";
+    const deviceId = await createDevice(user.id, credential);
+
+    const alpha = await connectPortal(deviceId, credential, "1111aaaa1111aaaa", "alpha", "/code/alpha");
+    const beta = await connectPortal(deviceId, credential, "2222bbbb2222bbbb", "beta", "/code/beta");
+
+    const alphaClosed = new Promise<number>((resolve) =>
+      alpha.socket.addEventListener("close", (event) => resolve(event.code), { once: true })
+    );
+    const betaClosed = new Promise<number>((resolve) =>
+      beta.socket.addEventListener("close", (event) => resolve(event.code), { once: true })
+    );
+
+    const revokeResponse = await exports.default.fetch(`${BASE}/device/revoke`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${credential}` },
+    });
+    expect(revokeResponse.status).toBe(204);
+    expect(await alphaClosed).toBe(CLOSE_REVOKED);
+    expect(await betaClosed).toBe(CLOSE_REVOKED);
+  });
+
+  it("refuses to guess when two portals share the same folder name", async () => {
+    const user = await createUser("dup-portal-user");
+    const credential = "cred-dup-portal";
+    const deviceId = await createDevice(user.id, credential);
+
+    const first = await connectPortal(deviceId, credential, "cccc1111cccc1111", "app", "/work/a/app");
+    const second = await connectPortal(deviceId, credential, "dddd2222dddd2222", "app", "/work/b/app");
+
+    mcpClient = await connectMcpClient(user);
+    const ambiguous = await mcpClient.callTool({
+      name: "exec",
+      arguments: { command: "pwd", device: "app" },
+    });
+    expect(ambiguous.isError).toBe(true);
+    const msg = ambiguous.content.map((p) => (p.type === "text" ? p.text : "")).join("\n");
+    expect(msg).toContain("cccc1111cccc1111");
+    expect(msg).toContain("dddd2222dddd2222");
+    expect(msg).toContain("/work/a/app");
+    expect(msg).toContain("/work/b/app");
+
+    await first.close(1000, "done");
+    await second.close(1000, "done");
   });
 });

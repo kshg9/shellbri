@@ -1,5 +1,17 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+
+/**
+ * Derives a deterministic portal identity from a canonical workspace folder path.
+ * The id is a 16-char hex prefix of SHA-256(fullPath); the name is the folder basename.
+ */
+export function portalIdentity(workspaceRoot: string): { portalId: string; portalName: string } {
+  const portalId = crypto.createHash("sha256").update(workspaceRoot).digest("hex").slice(0, 16);
+  const rawName = (path.basename(workspaceRoot) || workspaceRoot).trim();
+  const portalName = (rawName.length > 0 ? rawName : "workspace").slice(0, 100);
+  return { portalId, portalName };
+}
 
 /** Resolves workspace paths to real directories, rejecting missing ones. */
 export function resolveWorkspaceRoots(inputs: string[]): string[] {

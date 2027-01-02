@@ -30,6 +30,9 @@ const HEAD_MAX_BYTES = DEFAULT_MAX_BYTES / 5;
 
 export interface ExecOptions {
   workspaceRoots: string[];
+  /** Device and portal ids, used to tag generated session ids for portal routing. */
+  deviceId?: string;
+  portalId?: string;
   /** Kill budget for the command. */
   timeoutMs: number;
   /** Aborted on cancellation or daemon shutdown. */
@@ -94,7 +97,10 @@ export async function runExec(args: ExecArgs, options: ExecOptions): Promise<Dev
 
   let session: ProcessSession;
   try {
-    session = startProcessSession(args.command, cwdResult.cwd);
+    session = startProcessSession(args.command, cwdResult.cwd, {
+      deviceId: options.deviceId,
+      portalId: options.portalId,
+    });
   } catch (error) {
     if (error instanceof ProcessSessionLimitError) {
       return textToolResult(

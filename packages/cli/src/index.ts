@@ -206,8 +206,12 @@ function pickWorkspaceRoots(flags: Flags, config: DeviceConfig): string[] {
 }
 
 /** Keeps the daemon running until the user stops it or the credential dies. */
-async function runDaemon(config: DeviceConfig, flags: Flags): Promise<void> {
-  const workspaceRoots = pickWorkspaceRoots(flags, config);
+async function runDaemon(
+  config: DeviceConfig,
+  flags: Flags,
+  overrideWorkspaceRoots?: string[]
+): Promise<void> {
+  const workspaceRoots = overrideWorkspaceRoots ?? pickWorkspaceRoots(flags, config);
   const readOnly = flags.has("read-only");
   const wrapper = flagString(flags, "shell-wrapper") ?? process.env.SHELLBRI_SHELL_WRAPPER ?? "";
   // Split on whitespace only; quoted arguments are not supported.
@@ -286,8 +290,7 @@ async function connect(flags: Flags): Promise<void> {
 
   if (existing && existing.origin === origin && !flags.has("force")) {
     console.log(`Already paired as "${existing.name}" with ${origin}.`);
-    config = { ...existing, workspaceRoots };
-    writeConfig(config);
+    config = existing;
   } else {
     if (existing && !flags.has("force")) {
       console.log(`Re-pairing to ${origin} (saved pairing is ${existing.origin}).`);
@@ -303,7 +306,7 @@ async function connect(flags: Flags): Promise<void> {
     );
     return;
   }
-  await runDaemon(config, flags);
+  await runDaemon(config, flags, workspaceRoots);
 }
 
 async function daemon(flags: Flags): Promise<void> {
