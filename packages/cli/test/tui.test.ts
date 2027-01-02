@@ -1449,7 +1449,7 @@ describe("plain mode logs", () => {
     });
     detach();
 
-    expect(lines.some((line) => line.includes("read-only mode (blocked: exec, write, edit, start_process, send_input, stop_process)"))).toBe(true);
+    expect(lines.some((line) => line.includes("read-only mode (blocked: exec, write, edit, start_process, send_input, stop_process, start_work, finish_work)"))).toBe(true);
     expect(lines.some((line) => line.includes("workspace /tmp/work"))).toBe(true);
     expect(lines.some((line) => line.includes("audit log /tmp/audit.jsonl"))).toBe(true);
     const blocked = lines.find((line) => line.includes("✗ blocked"))!;

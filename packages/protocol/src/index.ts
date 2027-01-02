@@ -55,6 +55,13 @@ export const CLOSE_REPLACED = 4002;
 export const CLOSE_PROTOCOL_ERROR = 4003;
 export const CLOSE_HEARTBEAT_TIMEOUT = 4004;
 
+export const lockIdArg = z
+  .string()
+  .min(1)
+  .max(128)
+  .optional()
+  .describe("Lock id returned by start_work while this project is marked busy.");
+
 export const execInputSchema = z.object({
   command: z
     .string()
@@ -85,6 +92,7 @@ export const execInputSchema = z.object({
     .describe(
       "How long to wait for the command to finish before returning a sessionId for a still-running process (default 10000)."
     ),
+  lockId: lockIdArg,
   device: z
     .string()
     .min(1)
@@ -105,6 +113,7 @@ export const startProcessSchema = z.object({
     .max(4096)
     .optional()
     .describe("Working directory inside the device workspace. Defaults to the workspace root."),
+  lockId: lockIdArg,
 });
 
 export const readProcessSchema = z.object({
@@ -131,6 +140,7 @@ export const sendInputSchema = z.object({
     .boolean()
     .optional()
     .describe("Append a newline if the input does not end with one (default true)."),
+  lockId: lockIdArg,
 });
 
 export const stopProcessSchema = z.object({
@@ -139,6 +149,24 @@ export const stopProcessSchema = z.object({
     .enum(["SIGINT", "SIGTERM", "SIGKILL"])
     .optional()
     .describe("Signal to send first (default SIGTERM)."),
+  lockId: lockIdArg,
+});
+
+export const startWorkSchema = z.object({
+  note: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .describe("Short description of the work being started on this project."),
+});
+
+export const finishWorkSchema = z.object({
+  lockId: lockIdArg,
+  force: z
+    .boolean()
+    .optional()
+    .describe("Clear the busy sign without the lockId. Use this only if the user asks."),
 });
 
 export const listSessionsSchema = z.object({});
@@ -192,6 +220,7 @@ export const writeFileSchema = z.object({
     .boolean()
     .optional()
     .describe("Append to the file instead of replacing it (creates the file if missing)."),
+  lockId: lockIdArg,
 });
 
 export const editOperationSchema = z.object({
@@ -213,6 +242,7 @@ export const editFileSchema = z.object({
     .describe(
       "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits; merge nearby changes into one edit."
     ),
+  lockId: lockIdArg,
 });
 
 export const listDirectorySchema = z.object({
@@ -274,6 +304,8 @@ export const sendInputInputSchema = sendInputSchema.extend({ device: deviceArg }
 export const stopProcessInputSchema = stopProcessSchema.extend({ device: deviceArg });
 export const listSessionsInputSchema = listSessionsSchema.extend({ device: deviceArg });
 export const getConfigInputSchema = getConfigSchema.extend({ device: deviceArg });
+export const startWorkInputSchema = startWorkSchema.extend({ device: deviceArg });
+export const finishWorkInputSchema = finishWorkSchema.extend({ device: deviceArg });
 
 export const textContentSchema = z.object({
   type: z.literal("text"),

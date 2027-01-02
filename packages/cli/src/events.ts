@@ -137,6 +137,10 @@ export function summarizeToolCall(tool: string, args: unknown): string {
       return stringArg(record, "sessionId") ?? "";
     case "get_config":
       return "";
+    case "start_work":
+      return stringArg(record, "note") ?? "";
+    case "finish_work":
+      return record.force === true ? "force" : "";
     default:
       return "";
   }

@@ -25,6 +25,8 @@ export const READ_ONLY_BLOCKED_TOOLS = [
   "start_process",
   "send_input",
   "stop_process",
+  "start_work",
+  "finish_work",
 ] as const;
 
 const DEFAULT_BLOCKED_COMMANDS = [

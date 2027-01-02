@@ -9,6 +9,7 @@ import {
   PROTOCOL_VERSION,
   execArgsSchema,
   findPathsSchema,
+  finishWorkSchema,
   getConfigSchema,
   getMoreResultsArgsSchema,
   grepFilesSchema,
@@ -17,6 +18,7 @@ import {
   sendInputSchema,
   serverToDeviceMessageSchema,
   startProcessSchema,
+  startWorkSchema,
   stopProcessSchema,
   stopSearchArgsSchema,
   textToolResult,
@@ -71,6 +73,7 @@ import {
   type Policy,
 } from "./policy.js";
 import { portalIdentity } from "./workspace.js";
+import { BusySign } from "./busy.js";
 import type { DeviceToServerMessage } from "@shellbri/protocol";
 import { z } from "zod";
 
@@ -98,6 +101,8 @@ export const LOCAL_TOOLS = [
   "stop_process",
   "list_sessions",
   "get_config",
+  "start_work",
+  "finish_work",
 ] as const;
 
 const READ_ONLY_BLOCKED_SET = new Set<string>(READ_ONLY_BLOCKED_TOOLS);
@@ -136,6 +141,8 @@ export interface DaemonOptions {
   errorLog?: (line: string) => void;
   /** Shared event bus for the TUI/audit log; a private bus is created when omitted. */
   events?: DaemonEventBus;
+  /** Optional busy sign instance (primarily for testing custom clocks/TTLs). */
+  busy?: BusySign;
 }
 
 function resultText(result: DeviceToolResult): string {
@@ -195,7 +202,46 @@ function isBlockedMessage(text: string): boolean {
     /blocked by (?:local )?policy/i.test(text) ||
     /refusing to touch the daemon credential file/i.test(text) ||
     /daemon paused by user/i.test(text) ||
-    /read-only mode/i.test(text)
+    /read-only mode/i.test(text) ||
+    /^Refused: project is busy/i.test(text)
+  );
+}
+
+function stripSensitiveArgs(args: unknown): Record<string, unknown> {
+  const record = asArgsRecord(args);
+  if (!("lockId" in record)) return record;
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "lockId") continue;
+    sanitized[key] = value;
+  }
+  return sanitized;
+}
+
+function prependWarning(result: DeviceToolResult, warning: string): DeviceToolResult {
+  const firstTextIndex = result.content.findIndex((part) => part.type === "text");
+  if (firstTextIndex === -1) {
+    return {
+      ...result,
+      content: [{ type: "text", text: warning }, ...result.content],
+    };
+  }
+  const updated = result.content.map((part, index) =>
+    index === firstTextIndex && part.type === "text"
+      ? { type: "text" as const, text: `${warning}\n\n${part.text}` }
+      : part
+  );
+  return { ...result, content: updated };
+}
+
+function busyWarning(busy: { note: string; ago: string }): string {
+  return `Warning: project is busy ("${busy.note}", started ${busy.ago} ago) and this call did not include the matching lockId.`;
+}
+
+function busyRefusal(busy: { note: string; ago: string }): DeviceToolResult {
+  return textToolResult(
+    `Refused: project is busy ("${busy.note}", started ${busy.ago} ago). Pass the matching lockId from start_work, or wait until work finishes.`,
+    true
   );
 }
 
@@ -222,10 +268,11 @@ function wsUrl(origin: string, portalId?: string, portalName?: string): string {
  */
 export class DeviceDaemon {
   readonly events: DaemonEventBus;
+  readonly busy: BusySign;
   readonly portalId: string;
   readonly portalName: string;
   private readonly config: DeviceConfig;
-  private readonly options: Required<DaemonOptions>;
+  private readonly options: Required<Omit<DaemonOptions, "busy">>;
 
   private socket: WebSocket | null = null;
   private stopped = false;
@@ -250,6 +297,7 @@ export class DeviceDaemon {
   constructor(config: DeviceConfig, options: DaemonOptions) {
     this.config = config;
     this.events = options.events ?? new DaemonEventBus();
+    this.busy = options.busy ?? new BusySign();
     const defaultLog = (line: string): void => console.log(line);
     const defaultErrorLog = (line: string): void => console.error(line);
     this.options = {
@@ -564,11 +612,12 @@ export class DeviceDaemon {
 
   private async handleCall(ws: WebSocket, call: CallMessage): Promise<void> {
     const startedAt = Date.now();
+    const safeArgs = stripSensitiveArgs(call.args);
     this.events.emit("tool:start", {
       callId: call.id,
       tool: call.tool,
-      summary: summarizeToolCall(call.tool, call.args),
-      args: asArgsRecord(call.args),
+      summary: summarizeToolCall(call.tool, safeArgs),
+      args: safeArgs,
       startedAt,
     });
 
@@ -598,6 +647,7 @@ export class DeviceDaemon {
       capturedDiff = eventDiff(diff);
     });
     let result: DeviceToolResult | undefined;
+    let eventResultOverride: DeviceToolResult | undefined;
     let failure: string | undefined;
     try {
       switch (call.tool) {
@@ -610,6 +660,7 @@ export class DeviceDaemon {
             result = textToolResult(`Invalid arguments for exec: ${details}`, true);
             break;
           }
+          const guard = this.busy.beginCall(parsed.data.lockId);
           const timeoutMs = Math.max(
             100,
             Math.min(parsed.data.timeoutMs ?? DEFAULT_EXEC_TIMEOUT_MS, call.deadlineMs)
@@ -648,19 +699,26 @@ export class DeviceDaemon {
               liveTimer = null;
             }
           };
-          result = await runExec(
-            { ...parsed.data, timeoutMs },
-            {
-              workspaceRoots: this.options.workspaceRoots,
-              timeoutMs,
-              signal: controller.signal,
-              getCancelReason: () => this.cancelReasons.get(call.id),
-              blockedCommands: this.policy.blockedCommands,
-              onOutput: onLiveOutput,
-              deviceId: this.config.deviceId,
-              portalId: this.portalId,
-            }
-          );
+          try {
+            result = await runExec(
+              { ...parsed.data, timeoutMs },
+              {
+                workspaceRoots: this.options.workspaceRoots,
+                timeoutMs,
+                signal: controller.signal,
+                getCancelReason: () => this.cancelReasons.get(call.id),
+                blockedCommands: this.policy.blockedCommands,
+                onOutput: onLiveOutput,
+                deviceId: this.config.deviceId,
+                portalId: this.portalId,
+              }
+            );
+          } finally {
+            guard.release();
+          }
+          if (!guard.matching && guard.busy) {
+            result = prependWarning(result, busyWarning(guard.busy));
+          }
           break;
         }
         case "read": {
@@ -687,7 +745,16 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await writeFile(parsed.data, toolCtx);
+          const guard = this.busy.beginCall(parsed.data.lockId);
+          if (!guard.matching && guard.busy) {
+            result = busyRefusal(guard.busy);
+            break;
+          }
+          try {
+            result = await writeFile(parsed.data, toolCtx);
+          } finally {
+            guard.release();
+          }
           break;
         }
         case "edit": {
@@ -696,7 +763,16 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await editFile(parsed.data, toolCtx);
+          const guard = this.busy.beginCall(parsed.data.lockId);
+          if (!guard.matching && guard.busy) {
+            result = busyRefusal(guard.busy);
+            break;
+          }
+          try {
+            result = await editFile(parsed.data, toolCtx);
+          } finally {
+            guard.release();
+          }
           break;
         }
         case "ls": {
@@ -750,7 +826,15 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await startProcess(parsed.data, toolCtx, controller.signal);
+          const guard = this.busy.beginCall(parsed.data.lockId);
+          try {
+            result = await startProcess(parsed.data, toolCtx, controller.signal);
+          } finally {
+            guard.release();
+          }
+          if (!guard.matching && guard.busy) {
+            result = prependWarning(result, busyWarning(guard.busy));
+          }
           break;
         }
         case "read_process": {
@@ -768,7 +852,15 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = sendInput(parsed.data, toolCtx);
+          const guard = this.busy.beginCall(parsed.data.lockId);
+          try {
+            result = sendInput(parsed.data, toolCtx);
+          } finally {
+            guard.release();
+          }
+          if (!guard.matching && guard.busy) {
+            result = prependWarning(result, busyWarning(guard.busy));
+          }
           break;
         }
         case "stop_process": {
@@ -777,7 +869,15 @@ export class DeviceDaemon {
             result = invalidArgs(call.tool, parsed.error);
             break;
           }
-          result = await stopProcess(parsed.data);
+          const guard = this.busy.beginCall(parsed.data.lockId);
+          try {
+            result = await stopProcess(parsed.data);
+          } finally {
+            guard.release();
+          }
+          if (!guard.matching && guard.busy) {
+            result = prependWarning(result, busyWarning(guard.busy));
+          }
           break;
         }
         case "list_sessions": {
@@ -796,6 +896,34 @@ export class DeviceDaemon {
             break;
           }
           result = textToolResult(describePolicy(this.policy));
+          break;
+        }
+        case "start_work": {
+          const parsed = startWorkSchema.safeParse(call.args);
+          if (!parsed.success) {
+            result = invalidArgs(call.tool, parsed.error);
+            break;
+          }
+          const started = this.busy.startWork(parsed.data.note);
+          if (!started.ok) {
+            result = textToolResult(started.error, true);
+          } else {
+            result = textToolResult(`Marked busy: "${started.note}"\nlockId: ${started.lockId}`);
+            // Never leak lockId into TUI, plain logs, or audit history.
+            eventResultOverride = textToolResult(`Marked busy: "${started.note}"`);
+          }
+          break;
+        }
+        case "finish_work": {
+          const parsed = finishWorkSchema.safeParse(call.args);
+          if (!parsed.success) {
+            result = invalidArgs(call.tool, parsed.error);
+            break;
+          }
+          const finished = this.busy.finishWork(parsed.data.lockId, parsed.data.force);
+          result = finished.ok
+            ? textToolResult(finished.message)
+            : textToolResult(finished.error, true);
           break;
         }
         default:
@@ -826,7 +954,7 @@ export class DeviceDaemon {
     }
     if (result === undefined) return;
     this.rememberSession(call.id, call.tool, result);
-    this.emitToolEnd(call.id, call.tool, startedAt, result, capturedDiff);
+    this.emitToolEnd(call.id, call.tool, startedAt, eventResultOverride ?? result, capturedDiff);
     this.send(ws, { type: "result", id: call.id, ok: true, result } satisfies ResultMessage);
   }
 

@@ -10,6 +10,7 @@ import {
   editInputSchema,
   execInputSchema,
   findPathsInputSchema,
+  finishWorkInputSchema,
   getConfigInputSchema,
   getMoreResultsInputSchema,
   grepFilesInputSchema,
@@ -20,6 +21,7 @@ import {
   readProcessInputSchema,
   sendInputInputSchema,
   startProcessInputSchema,
+  startWorkInputSchema,
   stopProcessInputSchema,
   stopSearchInputSchema,
   textToolResult,
@@ -315,10 +317,12 @@ export function createServer({
     {
       instructions:
         "Use these tools to run commands and work with files on paired shellbri devices. " +
-        "Pair a machine with the shellbri CLI first; when more than one device is online, " +
+        "Pair a machine with the shellbri CLI first; when more than one portal or device is online, " +
         "pass its name or id as the device argument. Prefer read for text and code files; " +
         "use attach_file sparingly only when the user needs the file itself, such as an image. " +
-        "Before working in a project, read its AGENTS.md if it has one.",
+        "Before working in a project, read its AGENTS.md if it has one. " +
+        "Before changing files, call start_work with a short note, pass the returned lockId on " +
+        "later calls, and call finish_work when done.",
       // Static metadata is identical for all signed-in users; let web-chat clients
       // cache it and keep prompt caches warm.
       cacheHints: {
@@ -458,6 +462,7 @@ export function createServer({
         ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
         timeoutMs,
         ...(input.yieldTimeMs !== undefined ? { yieldTimeMs: input.yieldTimeMs } : {}),
+        ...(input.lockId !== undefined ? { lockId: input.lockId } : {}),
       }, timeoutMs, signal);
     }, ctx.mcpReq.signal)
   );
@@ -522,6 +527,7 @@ export function createServer({
         path: input.path,
         content: input.content,
         ...(input.append !== undefined ? { append: input.append } : {}),
+        ...(input.lockId !== undefined ? { lockId: input.lockId } : {}),
       }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
@@ -540,6 +546,7 @@ export function createServer({
       forward(target, "edit", {
         path: input.path,
         edits: input.edits,
+        ...(input.lockId !== undefined ? { lockId: input.lockId } : {}),
       }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
@@ -642,6 +649,7 @@ export function createServer({
       forward(target, "start_process", {
         command: input.command,
         ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
+        ...(input.lockId !== undefined ? { lockId: input.lockId } : {}),
       }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
@@ -678,6 +686,7 @@ export function createServer({
         sessionId: input.sessionId,
         input: input.input,
         ...(input.newline !== undefined ? { newline: input.newline } : {}),
+        ...(input.lockId !== undefined ? { lockId: input.lockId } : {}),
       }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal, input.sessionId)
   );
 
@@ -694,6 +703,7 @@ export function createServer({
       forward(target, "stop_process", {
         sessionId: input.sessionId,
         ...(input.signal !== undefined ? { signal: input.signal } : {}),
+        ...(input.lockId !== undefined ? { lockId: input.lockId } : {}),
       }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal, input.sessionId)
   );
 
@@ -721,6 +731,37 @@ export function createServer({
     },
     (input, ctx) => withDevice(user, input.device, async (target, signal) =>
       forward(target, "get_config", {}, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
+  );
+
+  server.registerTool(
+    "start_work",
+    {
+      title: "Start work",
+      description:
+        "Mark a project portal busy with a short note and return a lockId to pass on subsequent " +
+        "write, edit, and command calls. Fails if the portal is already busy.",
+      inputSchema: startWorkInputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+    },
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "start_work", { note: input.note }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
+  );
+
+  server.registerTool(
+    "finish_work",
+    {
+      title: "Finish work",
+      description:
+        "Clear the busy sign on a project portal using the lockId returned by start_work. " +
+        "Setting force: true clears it without the lockId; use force only if the user explicitly asks.",
+      inputSchema: finishWorkInputSchema,
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+    },
+    (input, ctx) => withDevice(user, input.device, async (target, signal) =>
+      forward(target, "finish_work", {
+        ...(input.lockId !== undefined ? { lockId: input.lockId } : {}),
+        ...(input.force !== undefined ? { force: input.force } : {}),
+      }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)
   );
 
   return server;

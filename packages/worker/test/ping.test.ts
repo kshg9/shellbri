@@ -49,6 +49,8 @@ describe("MCP tools", () => {
       "stop_process",
       "list_sessions",
       "get_config",
+      "start_work",
+      "finish_work",
     ]);
     expect(result.tools[0]?.annotations?.readOnlyHint).toBe(true);
     const exec = result.tools.find((tool) => tool.name === "exec");
