@@ -9,6 +9,7 @@
     "dev": "wrangler dev",
     "predeploy": "pnpm --filter @shellbri/protocol build && pnpm --filter @shellbri/web build",
     "deploy": "wrangler deploy",
+    "deploy:dry-run": "wrangler deploy --dry-run --outdir=.wrangler/dry-run",
     "pretypecheck": "pnpm --filter @shellbri/protocol build",
     "typecheck": "tsc -p tsconfig.json",
     "pretest": "pnpm --filter @shellbri/protocol build && pnpm --filter @shellbri/web build",
