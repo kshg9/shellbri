@@ -214,6 +214,36 @@ export async function readFile(
   args: z.infer<typeof readFileSchema>,
   ctx: FsToolContext
 ): Promise<DeviceToolResult> {
+  const { path: single, files } = args;
+  if (single !== undefined && files === undefined) {
+    return readOneFile({ ...args, path: single }, ctx, DEFAULT_MAX_BYTES);
+  }
+  if (single !== undefined || files === undefined) {
+    return errorResult("Pass exactly one of path or files.");
+  }
+
+  let remaining = DEFAULT_MAX_BYTES * 2;
+  let failed = 0;
+  const sections: string[] = [];
+  for (const file of files) {
+    if (remaining <= 0) {
+      sections.push(`==> ${file.path} <==\n[skipped: batch output limit reached; read it separately]`);
+      continue;
+    }
+    const result = await readOneFile(file, ctx, Math.min(DEFAULT_MAX_BYTES, remaining));
+    const body = result.content.map((part) => (part.type === "text" ? part.text : "")).join("\n");
+    if (result.isError) failed++;
+    remaining -= Buffer.byteLength(body, "utf8");
+    sections.push(`==> ${file.path} <==\n${body}`);
+  }
+  return textToolResult(sections.join("\n\n"), failed === files.length);
+}
+
+async function readOneFile(
+  args: { path: string; offset?: number | undefined; limit?: number | undefined },
+  ctx: FsToolContext,
+  maxBytes: number
+): Promise<DeviceToolResult> {
   const resolved = resolveExisting(ctx, args.path);
   if (!resolved.ok) return errorResult(resolved.message);
 
@@ -255,7 +285,7 @@ export async function readFile(
   }
 
   const selected = lines.slice(startLine - 1, startLine - 1 + maxLines).join("\n");
-  const truncated = truncateHead(selected, { maxLines, maxBytes: DEFAULT_MAX_BYTES });
+  const truncated = truncateHead(selected, { maxLines, maxBytes });
   const startDisplay = startLine;
   const endDisplay = startLine + truncated.outputLines - 1;
   const hasMore = startLine + truncated.outputLines <= totalLines;
@@ -268,7 +298,7 @@ export async function readFile(
   let output = numbered;
   if (truncated.firstLineExceedsLimit) {
     return errorResult(
-      `Line ${startLine} is larger than the ${formatBytes(DEFAULT_MAX_BYTES)} read limit.`
+      `Line ${startLine} is larger than the ${formatBytes(maxBytes)} read limit.`
     );
   }
   if (truncated.truncated) {

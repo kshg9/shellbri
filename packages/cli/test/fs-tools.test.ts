@@ -55,6 +55,26 @@ describe("fs tools", () => {
     expect(text(after)).toContain("changed two");
   });
 
+  it("reads several files in one call and reports failures per file", async () => {
+    await writeFile({ path: "a.txt", content: "alpha\n" }, ctx);
+    await writeFile({ path: "b.txt", content: "one\ntwo\n" }, ctx);
+
+    const result = await readFile(
+      { files: [{ path: "a.txt" }, { path: "missing.txt" }, { path: "b.txt", offset: 2 }] },
+      ctx
+    );
+    expect(result.isError).not.toBe(true);
+    const out = text(result);
+    expect(out).toContain("==> a.txt <==\n1: alpha");
+    expect(out).toMatch(/==> missing\.txt <==\n.*does not exist/);
+    expect(out).toContain("==> b.txt <==\n2: two");
+  });
+
+  it("requires exactly one of path or files", async () => {
+    expect((await readFile({}, ctx)).isError).toBe(true);
+    expect((await readFile({ path: "a", files: [{ path: "b" }] }, ctx)).isError).toBe(true);
+  });
+
   it("applies multiple disjoint edits against the original file", async () => {
     await writeFile({ path: "multi.txt", content: "alpha\nbeta\ngamma\ndelta\n" }, ctx);
     const edited = await editFile(

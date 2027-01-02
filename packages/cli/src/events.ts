@@ -109,6 +109,10 @@ export function summarizeToolCall(tool: string, args: unknown): string {
     case "start_process":
       return stringArg(record, "command") ?? "";
     case "read":
+      if (Array.isArray(record.files)) {
+        return record.files.map((file) => stringArg(asArgsRecord(file), "path") ?? "?").join(", ");
+      }
+      return stringArg(record, "path") ?? ".";
     case "write":
     case "edit":
     case "ls":

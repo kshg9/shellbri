@@ -321,13 +321,15 @@ export function createServer({
       title: "Read file",
       description:
         "Read a text file on a paired device as line-numbered output. Paths are relative " +
-        "to the device workspace root and cannot escape it. Binary files are not supported.",
+        "to the device workspace root and cannot escape it. Binary files are not supported. " +
+        "To read several files, pass them together in files instead of calling once per file.",
       inputSchema: readInputSchema,
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
     (input, ctx) => withDevice(user, input.device, async (target, signal) =>
       forward(target, "read", {
-        path: input.path,
+        ...(input.path !== undefined ? { path: input.path } : {}),
+        ...(input.files !== undefined ? { files: input.files } : {}),
         ...(input.offset !== undefined ? { offset: input.offset } : {}),
         ...(input.limit !== undefined ? { limit: input.limit } : {}),
       }, DEFAULT_EXEC_TIMEOUT_MS, signal), ctx.mcpReq.signal)

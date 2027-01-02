@@ -111,14 +111,13 @@ export const fsPathSchema = z
   .max(4096)
   .describe("Workspace-relative path, or an absolute path inside the workspace.");
 
-export const readFileSchema = z.object({
-  path: fsPathSchema.describe("File to read."),
+const readRange = {
   offset: z
     .number()
     .int()
     .min(0)
     .optional()
-    .describe("Byte offset to start from; use it to continue a truncated read."),
+    .describe("1-based line to start from; use it to continue a truncated read."),
   limit: z
     .number()
     .int()
@@ -126,6 +125,17 @@ export const readFileSchema = z.object({
     .max(10_000)
     .optional()
     .describe("Maximum lines to show (default 2000)."),
+};
+
+export const readFileSchema = z.object({
+  path: fsPathSchema.optional().describe("File to read. Pass either path or files."),
+  ...readRange,
+  files: z
+    .array(z.object({ path: fsPathSchema.describe("File to read."), ...readRange }))
+    .min(1)
+    .max(20)
+    .optional()
+    .describe("Read several files in one call, sharing a 100KB output limit. Pass either path or files."),
 });
 
 export const attachFileSchema = z.object({
